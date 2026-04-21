@@ -12,7 +12,7 @@ import logging
 import os
 import uuid
 from email.message import EmailMessage
-from typing import Optional, Sequence
+import collections.abc
 
 from aiosmtpd.controller import Controller
 from aiosmtpd.smtp import AuthResult, Envelope, LoginPassword, Session, SMTP
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # MIME → Domain mapping
 # ---------------------------------------------------------------------------
 
-def _parse_attachments(msg: EmailMessage) -> list[Attachment]:
+def _parse_attachments(msg: EmailMessage) -> tuple[Attachment, ...]:
     """Extract attachment parts from a MIME message."""
     attachments: list[Attachment] = []
     for part in msg.iter_attachments():
@@ -41,7 +41,7 @@ def _parse_attachments(msg: EmailMessage) -> list[Attachment]:
                 size=len(payload),
             )
         )
-    return attachments
+    return tuple(attachments)
 
 
 def parse_to_domain(raw: bytes) -> InboundEmail:
@@ -70,8 +70,8 @@ def parse_to_domain(raw: bytes) -> InboundEmail:
     message_id: str = msg.get("Message-ID", "") or f"<{uuid.uuid4()}@local>"
 
     # Extract plain text and HTML bodies
-    body_text: Optional[str] = None
-    body_html: Optional[str] = None
+    body_text: str | None = None
+    body_html: str | None = None
 
     if msg.is_multipart():
         for part in msg.walk():
@@ -100,7 +100,7 @@ def parse_to_domain(raw: bytes) -> InboundEmail:
     return InboundEmail(
         message_id=message_id,
         sender=sender,
-        recipients=recipients,
+        recipients=tuple(recipients),
         subject=subject,
         body_text=body_text,
         body_html=body_html,
@@ -141,7 +141,7 @@ class SMTPInboundHandler:
         session: Session,
         envelope: Envelope,
         address: str,
-        rcpt_options: Sequence[str],
+        rcpt_options: collections.abc.Sequence[str],
     ) -> str:
         envelope.rcpt_tos.append(address)
         return "250 OK"
@@ -159,7 +159,7 @@ class SMTPInboundHandler:
 
         try:
             domain_email = parse_to_domain(raw)
-        except (ValueError, Exception) as exc:
+        except Exception as exc:
             logger.error("MIME parsing failed: %s", exc, exc_info=True)
             return "550 Malformed message"
 
@@ -167,7 +167,7 @@ class SMTPInboundHandler:
             "Accepted message %s from=%s to=%s",
             domain_email.message_id,
             domain_email.sender,
-            [r for r in domain_email.recipients],
+            domain_email.recipients,
         )
 
         # aiosmtpd runs in a separate thread with its own event loop.
@@ -238,8 +238,6 @@ def create_smtp_controller(
     }
     if require_auth:
         kwargs["authenticator"] = _authenticator
-        kwargs["auth_require_tls"] = False  # dev convenience; enforce TLS in prod
-
-    controller = Controller(**kwargs)
+            kwargs["auth_require_tls"] = os.environ.get("SMTP_AUTH_REQUIRE_TLS", "false").lower() == "true"
     logger.info("SMTP controller configured on %s:%d", hostname, port)
     return controller

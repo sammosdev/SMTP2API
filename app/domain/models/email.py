@@ -19,12 +19,12 @@ class InboundEmail:
     """
     message_id: str
     sender: str
-    recipients: list[str]
+    recipients: tuple[str, ...]
     subject: str
     body_text: str | None = None
     body_html: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
-    attachments: list[Attachment] = field(default_factory=list)
+    attachments: tuple[Attachment, ...] = field(default_factory=tuple)
     received_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self):

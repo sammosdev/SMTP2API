@@ -8,6 +8,8 @@ import asyncio
 import base64
 import logging
 import os
+import sys
+import threading
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -96,6 +98,12 @@ class GmailCredentialManager:
             # includes it in the redirect and does not return 400 invalid_request.
             flow.redirect_uri = "http://localhost"
             auth_url, _ = flow.authorization_url(prompt="consent", access_type="offline")
+            if not sys.stdin.isatty():
+                raise RuntimeError(
+                    "No valid OAuth token found and stdin is not a TTY. "
+                    "Run the container interactively to complete the OAuth flow:\n"
+                    "  docker-compose run --rm smtp2api"
+                )
             print(
                 "\n" + "=" * 72 + "\n"
                 "Gmail OAuth2 Authorization Required\n"
@@ -129,6 +137,33 @@ class GmailCredentialManager:
 
 
 # ---------------------------------------------------------------------------
+# Custom exception
+# ---------------------------------------------------------------------------
+
+class GmailSendError(Exception):
+    """Raised when sending via the Gmail API fails.
+
+    Attributes
+    ----------
+    retryable:
+        ``True`` if the caller should retry the operation.
+    status_code:
+        The HTTP status code from the Gmail API (0 if not applicable).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        status_code: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.status_code = status_code
+
+
+# ---------------------------------------------------------------------------
 # Gmail API client
 # ---------------------------------------------------------------------------
 
@@ -152,6 +187,7 @@ class GmailClient:
         self._cred_mgr = credential_manager
         self._user_id = user_id or os.environ.get("GMAIL_USER_ID", "me")
         self._service: Resource | None = None
+        self._service_lock = threading.Lock()
 
     # -- public API ----------------------------------------------------------
 
@@ -174,35 +210,39 @@ class GmailClient:
 
     def _get_service(self) -> Resource:
         """Build (or return cached) Gmail API service resource."""
-        if self._service is not None:
+        with self._service_lock:
+            if self._service is not None:
+                return self._service
+            creds = self._cred_mgr.get_credentials()
+            self._service = build("gmail", "v1", credentials=creds, cache_discovery=False)
             return self._service
-        creds = self._cred_mgr.get_credentials()
-        self._service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-        return self._service
 
     def _invalidate_service(self) -> None:
         """Force credential and service refresh on next call."""
-        self._service = None
-        self._cred_mgr.invalidate()
+        with self._service_lock:
+            self._service = None
+            self._cred_mgr.invalidate()
 
     def _build_mime(self, email_msg: InboundEmail) -> str:
         """Construct a MIME message and return its base64url-encoded form."""
         if email_msg.attachments or (email_msg.body_text and email_msg.body_html):
             mime = MIMEMultipart("mixed")
-            # Add text/html alternative part
-            alt = MIMEMultipart("alternative")
-            if email_msg.body_text:
-                alt.attach(MIMEText(email_msg.body_text, "plain", "utf-8"))
-            if email_msg.body_html:
-                alt.attach(MIMEText(email_msg.body_html, "html", "utf-8"))
-            mime.attach(alt)
+            # Attach body content only when present
+            if email_msg.body_text or email_msg.body_html:
+                alt = MIMEMultipart("alternative")
+                if email_msg.body_text:
+                    alt.attach(MIMEText(email_msg.body_text, "plain", "utf-8"))
+                if email_msg.body_html:
+                    alt.attach(MIMEText(email_msg.body_html, "html", "utf-8"))
+                mime.attach(alt)
             # Add attachments
             for att in email_msg.attachments:
                 part = MIMEApplication(att.content)
+                del part["Content-Type"]  # remove default octet-stream before setting correct type
+                part["Content-Type"] = att.content_type
                 part.add_header(
                     "Content-Disposition", "attachment", filename=att.filename
                 )
-                part["Content-Type"] = att.content_type
                 mime.attach(part)
         elif email_msg.body_html:
             mime = MIMEText(email_msg.body_html, "html", "utf-8")  # type: ignore[assignment]
@@ -278,30 +318,3 @@ class GmailClient:
                 retryable=False,
                 status_code=0,
             ) from exc
-
-
-# ---------------------------------------------------------------------------
-# Custom exception
-# ---------------------------------------------------------------------------
-
-class GmailSendError(Exception):
-    """Raised when sending via the Gmail API fails.
-
-    Attributes
-    ----------
-    retryable:
-        ``True`` if the caller should retry the operation.
-    status_code:
-        The HTTP status code from the Gmail API (0 if not applicable).
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        retryable: bool = False,
-        status_code: int = 0,
-    ) -> None:
-        super().__init__(message)
-        self.retryable = retryable
-        self.status_code = status_code
