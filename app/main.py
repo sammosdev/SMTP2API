@@ -99,11 +99,11 @@ async def main(cred_manager: GmailCredentialManager) -> None:
     gmail_client = GmailClient(cred_manager)
 
     require_auth = os.environ.get("SMTP_REQUIRE_AUTH", "false").lower() == "true"
-    controller = create_smtp_controller(queue, require_auth=require_auth)
+    loop = asyncio.get_running_loop()
+    controller = create_smtp_controller(queue, loop, require_auth=require_auth)
     controller.start()
     logger.info("SMTP server started")
 
-    loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
 
     def _shutdown() -> None:

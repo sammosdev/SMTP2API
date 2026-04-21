@@ -121,10 +121,19 @@ class SMTPInboundHandler:
     queue:
         The ``asyncio.Queue[InboundEmail]`` shared with the delivery
         processor worker(s).
+    loop:
+        The **main** event loop.  aiosmtpd runs the handler in its own
+        thread; ``loop.call_soon_threadsafe`` is required to safely
+        cross the thread boundary and wake up the consumer coroutine.
     """
 
-    def __init__(self, queue: asyncio.Queue[InboundEmail]) -> None:
+    def __init__(
+        self,
+        queue: asyncio.Queue[InboundEmail],
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
         self._queue = queue
+        self._loop = loop
 
     async def handle_RCPT(
         self,
@@ -161,7 +170,10 @@ class SMTPInboundHandler:
             [r for r in domain_email.recipients],
         )
 
-        await self._queue.put(domain_email)
+        # aiosmtpd runs in a separate thread with its own event loop.
+        # call_soon_threadsafe is the only safe way to enqueue items into
+        # the main event loop's Queue and wake up the delivery worker.
+        self._loop.call_soon_threadsafe(self._queue.put_nowait, domain_email)
         return "250 Message accepted for delivery"
 
 
@@ -203,6 +215,7 @@ def _authenticator(
 
 def create_smtp_controller(
     queue: asyncio.Queue[InboundEmail],
+    loop: asyncio.AbstractEventLoop,
     *,
     hostname: str | None = None,
     port: int | None = None,
@@ -216,7 +229,7 @@ def create_smtp_controller(
     hostname = hostname or os.environ.get("SMTP_HOSTNAME", "0.0.0.0")
     port = port if port is not None else int(os.environ.get("SMTP_PORT", "8025"))
 
-    handler = SMTPInboundHandler(queue)
+    handler = SMTPInboundHandler(queue, loop)
 
     kwargs: dict = {
         "handler": handler,
