@@ -18,7 +18,7 @@ services:
       # Application log output
       - ./logs:/app/logs
     networks:
-      - bot_network
+      - opt_bot_network
     healthcheck:
       # Verify the SMTP listener is accepting TCP connections
       test: ["CMD-SHELL", "python -c \"import socket,sys; s=socket.create_connection(('localhost',8025),timeout=5); s.close()\" || exit 1"]
@@ -28,5 +28,5 @@ services:
       start_period: 10s
 
 networks:
-  bot_network:
+  opt_bot_network:
     external: true
