@@ -39,12 +39,23 @@ async def _delivery_worker(
     """Consume InboundEmail objects from the queue and forward via Gmail."""
     while True:
         email_msg = await queue.get()
+        logger.info(
+            "Processing message %s from=%s to=%s",
+            email_msg.message_id,
+            email_msg.sender,
+            email_msg.recipients,
+        )
         try:
-            result = await client.send(email_msg)
+            result = await asyncio.wait_for(client.send(email_msg), timeout=60.0)
             logger.info(
                 "Delivered message id=%s to %s",
                 result.get("id"),
                 email_msg.recipients,
+            )
+        except asyncio.TimeoutError:
+            logger.error(
+                "Gmail API call timed out for message %s — check network connectivity",
+                email_msg.message_id,
             )
         except GmailSendError as exc:
             if exc.retryable:
@@ -103,6 +114,16 @@ async def main(cred_manager: GmailCredentialManager) -> None:
         loop.add_signal_handler(sig, _shutdown)
 
     worker = asyncio.create_task(_delivery_worker(queue, gmail_client))
+
+    def _on_worker_done(task: asyncio.Task) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            logger.critical(
+                "Delivery worker task exited unexpectedly: %s",
+                task.exception(),
+                exc_info=task.exception(),
+            )
+
+    worker.add_done_callback(_on_worker_done)
 
     await stop_event.wait()
 
