@@ -238,6 +238,6 @@ def create_smtp_controller(
     }
     if require_auth:
         kwargs["authenticator"] = _authenticator
-            kwargs["auth_require_tls"] = os.environ.get("SMTP_AUTH_REQUIRE_TLS", "false").lower() == "true"
+        kwargs["auth_require_tls"] = os.environ.get("SMTP_AUTH_REQUIRE_TLS", "false").lower() == "true"
     logger.info("SMTP controller configured on %s:%d", hostname, port)
     return controller
