@@ -28,6 +28,7 @@ tmp/
 temp/
 
 # AI & Agents context
+docs/
 copilot-instructions.md
 
 # OS files
