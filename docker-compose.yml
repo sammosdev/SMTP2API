@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    container_name: smtp2api
+    hostname: smtp2api
     restart: unless-stopped
     ports:
       # Map host port 25 to the internal SMTP listener on 8025.
@@ -27,4 +29,4 @@ services:
 
 networks:
   bot_network:
-    driver: bridge
+    external: true
