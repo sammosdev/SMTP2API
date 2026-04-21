@@ -91,7 +91,11 @@ class GmailCredentialManager:
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(self._credentials_path), _SCOPES
             )
-            self._creds = flow.run_local_server(port=0, open_browser=False)
+            logger.info(
+                "Starting OAuth console flow. "
+                "Visit the URL printed below, authorize, then paste the code back."
+            )
+            self._creds = flow.run_console()
             self._persist_token()
             logger.info("New OAuth token obtained and persisted")
 

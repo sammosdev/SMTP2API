@@ -22,6 +22,8 @@ logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
+# Silence the aiosmtpd internal logger to suppress healthcheck noise
+logging.getLogger("mail.log").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
@@ -46,7 +48,11 @@ async def _delivery_worker(
             else:
                 logger.error("Permanent delivery failure for %s: %s", email_msg.message_id, exc)
         except Exception as exc:
-            logger.exception("Unexpected error in delivery worker: %s", exc)
+            logger.exception(
+                "CRITICAL: delivery worker crashed for message %s — "
+                "check credentials and token",
+                email_msg.message_id,
+            )
         finally:
             queue.task_done()
 
