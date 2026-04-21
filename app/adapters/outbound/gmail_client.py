@@ -81,7 +81,7 @@ class GmailCredentialManager:
                 logger.error("Token refresh failed: %s", exc)
                 self._creds = None
 
-        # If still no valid creds, run the installed-app flow
+        # If still no valid creds, run the headless authorization flow
         if not self._creds or not self._creds.valid:
             if not self._credentials_path.exists():
                 raise FileNotFoundError(
@@ -91,11 +91,18 @@ class GmailCredentialManager:
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(self._credentials_path), _SCOPES
             )
-            logger.info(
-                "Starting OAuth console flow. "
-                "Visit the URL printed below, authorize, then paste the code back."
+            # generate the authorization URL without starting a local webserver
+            auth_url, _ = flow.authorization_url(prompt="consent")
+            print(
+                "\n" + "=" * 72 + "\n"
+                "Gmail OAuth2 Authorization Required\n"
+                "=" * 72 + "\n"
+                f"Visit this URL in a browser:\n\n  {auth_url}\n",
+                flush=True,
             )
-            self._creds = flow.run_console()
+            code = input("Enter the authorization code: ").strip()
+            flow.fetch_token(code=code)
+            self._creds = flow.credentials
             self._persist_token()
             logger.info("New OAuth token obtained and persisted")
 
