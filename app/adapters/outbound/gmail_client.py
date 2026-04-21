@@ -91,16 +91,23 @@ class GmailCredentialManager:
             flow = InstalledAppFlow.from_client_secrets_file(
                 str(self._credentials_path), _SCOPES
             )
-            # generate the authorization URL without starting a local webserver
-            auth_url, _ = flow.authorization_url(prompt="consent")
+            # http://localhost is always permitted for Desktop-type OAuth clients
+            # and must be set before calling authorization_url() so Google
+            # includes it in the redirect and does not return 400 invalid_request.
+            flow.redirect_uri = "http://localhost"
+            auth_url, _ = flow.authorization_url(prompt="consent", access_type="offline")
             print(
                 "\n" + "=" * 72 + "\n"
                 "Gmail OAuth2 Authorization Required\n"
                 "=" * 72 + "\n"
-                f"Visit this URL in a browser:\n\n  {auth_url}\n",
+                f"1. Open this URL in a browser:\n\n  {auth_url}\n\n"
+                "2. Sign in and click Allow.\n\n"
+                "3. The browser will show a connection error — that is expected.\n"
+                "   Look at the address bar. The URL will contain ?code=XXXXX\n"
+                "   Copy everything after 'code=' up to the next '&' (or end).\n",
                 flush=True,
             )
-            code = input("Enter the authorization code: ").strip()
+            code = input("Paste the authorization code here: ").strip()
             flow.fetch_token(code=code)
             self._creds = flow.credentials
             self._persist_token()
