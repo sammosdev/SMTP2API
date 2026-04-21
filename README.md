@@ -4,21 +4,23 @@ SMTP2API is a high-performance, asynchronous SMTP-to-Gmail bridge. It allows leg
 
 ## 🚀 Features
 
-- **SMTP Ingress**: Receives emails via standard SMTP protocol.
+- **SMTP Ingress**: Receives emails via standard SMTP protocol (default port `8025`).
 - **Gmail Egress**: Forwards emails via the official Google Gmail API.
 - **Hexagonal Architecture**: Clean separation between protocol adapters and domain logic.
-- **Docker First**: Fully containerized with a lightweight footprint.
+- **Docker First**: Fully containerized using `python:3.14-slim-bookworm` with a non-root user.
 - **OAuth2 Protected**: Secure credential management with automatic token refresh.
-- **Async Processing**: non-blocking I/O using Python's `asyncio`.
+- **Async Processing**: Fully non-blocking I/O using Python's `asyncio` and `aiosmtpd`.
+- **Thread-Safe**: Safely crosses thread boundaries between the SMTP server and the delivery loop.
+- **Observability**: Structured logs, healthchecks, and delivery status tracking.
 
 ## 🛠️ Stack & Solutions
 
-- **Language**: [Python 3.12+](https://www.python.org/)
+- **Language**: [Python 3.14+](https://www.python.org/)
 - **SMTP Server**: [aiosmtpd](https://github.com/aio-libs/aiosmtpd) for high-performance async SMTP handling.
 - **API Client**: [google-api-python-client](https://github.com/googleapis/google-api-python-client) for Gmail API interaction.
-- **Architecture**: **Hexagonal (Ports and Adapters)** to ensure the core logic remains independent of the transport layers.
-- **Containerization**: **Docker** with a two-stage build for minimal image size.
-- **Networking**: Custom bridge network (`bot_network`) for secure internal communication.
+- **Architecture**: **Hexagonal (Ports and Adapters)** ensuring core logic remains independent of transport layers.
+- **Containerization**: **Docker** with a two-stage build for minimal image size and enhanced security.
+- **Networking**: Custom bridge network (`opt_bot_network`) for secure cross-container communication.
 
 ## 📦 Installation & Setup
 
@@ -54,30 +56,46 @@ To use the Gmail API, you must configure a Google Cloud project:
     mv path/to/your/credentials.json secrets/
     ```
 
-### 3. Generate OAuth Token
-
-The first time you run the application, it will perform the OAuth2 flow to generate a `token.json` (which is then saved to the `secrets` volume/folder).
+### 3. Generate OAuth Token. Since Docker containers usually run without a browser, the application implements a **Headless Console Flow**.
 
 **Using Docker Compose**:
 ```bash
-docker compose up --build
+# Run interactively for the first time to complete OAuth
+docker compose run --rm smtp2api
 ```
-Check the logs. If a browser cannot be opened automatically (e.g., in a remote environment), the application will provide a URL to visit. Paste the resulting authorization code back into the terminal when prompted.
+
+**Steps**:
+1.  Check the container logs for a Google Authorization URL.
+2.  Open the URL in your local browser.
+3.  Sign in and click **Allow**.
+4.  The browser will redirect to `localhost` and likely show a "Connection Refused" error—**this is normal**.
+5.  Copy the `code` parameter from the URL in your address bar (e.g., `?code=4/0Af...`).
+6.  Paste the code back into the terminal where the container is running.
+7.  `token.json` will be saved to your `secrets/` folder, and you can now start the service normally.
 
 ---
 
 ## 🏃 Running the Service
 
+Once authorized, start the service in detached mode:
+
+```bash
+docker compose up -d
+```
 
 Point your application's SMTP settings to:
-- **Host**: `localhost` (or the IP of the server running the container)
-- **Port**: `25` (defaults to mapping host 25 to container 8025)
-- **Encryption**: None (Plain/STARTTLS as configured)
+- **Host**: `localhost` (Internal network: `smtp2api`)
+- **Port**: `25` (Maps to internal `8025`)
+- **Encryption**: None / STARTTLS (As configured via `SMTP_AUTH_REQUIRE_TLS`)
+- **Authentication**: Optional (As configured via `SMTP_REQUIRE_AUTH`)
 
 ## 🏗️ Project Structure
 
-- `app/adapters/inbound/`: SMTP protocol handler.
-- `app/adapters/outbound/`: Gmail API client.
+- `app/adapters/inbound/`: SMTP protocol handler and MIME parser.
+- `app/adapters/outbound/`: Gmail API client and OAuth manager.
+- `app/domain/models/`: Agnostic email and attachment data models.
+- `app/main.py`: Application wiring, delivery worker, and signal handling.
+- `app/_version.py`: Metadata-driven versioning
 - `app/domain/models/`: Agnostic email data models.
 - `app/main.py`: Application wiring and entry point.
 
