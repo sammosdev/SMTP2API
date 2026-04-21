@@ -1,0 +1,289 @@
+"""Outbound Gmail API adapter using google-api-python-client.
+
+Handles OAuth2 token management (with automatic refresh) and translates
+the InboundEmail domain model into Gmail API send requests.
+"""
+
+import asyncio
+import base64
+import logging
+import os
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from pathlib import Path
+from typing import Any
+
+from google.auth.exceptions import RefreshError
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import Resource, build
+from googleapiclient.errors import HttpError
+
+from app.domain.models.email import InboundEmail
+
+logger = logging.getLogger(__name__)
+
+# Gmail API scopes required for sending messages
+_SCOPES: list[str] = ["https://www.googleapis.com/auth/gmail.send"]
+
+# Default file paths (overridable via env vars)
+_DEFAULT_TOKEN_PATH = "/app/secrets/token.json"
+_DEFAULT_CREDENTIALS_PATH = "/app/secrets/credentials.json"
+
+
+# ---------------------------------------------------------------------------
+# OAuth credential management
+# ---------------------------------------------------------------------------
+
+class GmailCredentialManager:
+    """Manages OAuth2 credentials with automatic refresh.
+
+    Loads persisted tokens from disk and transparently refreshes them
+    when they expire. Falls back to the installed-app authorization
+    flow when no valid token exists.
+    """
+
+    def __init__(
+        self,
+        token_path: str | None = None,
+        credentials_path: str | None = None,
+    ) -> None:
+        self._token_path = Path(
+            token_path or os.environ.get("GMAIL_TOKEN_PATH", _DEFAULT_TOKEN_PATH)
+        )
+        self._credentials_path = Path(
+            credentials_path
+            or os.environ.get("GMAIL_CREDENTIALS_PATH", _DEFAULT_CREDENTIALS_PATH)
+        )
+        self._creds: Credentials | None = None
+
+    def get_credentials(self) -> Credentials:
+        """Return valid OAuth2 credentials, refreshing or re-authorizing as needed."""
+        if self._creds and self._creds.valid:
+            return self._creds
+
+        # Attempt to load persisted token
+        if self._token_path.exists():
+            self._creds = Credentials.from_authorized_user_file(
+                str(self._token_path), _SCOPES
+            )
+
+        # Refresh expired token
+        if self._creds and self._creds.expired and self._creds.refresh_token:
+            try:
+                self._creds.refresh(Request())
+                self._persist_token()
+                logger.info("OAuth token refreshed successfully")
+                return self._creds
+            except RefreshError as exc:
+                logger.error("Token refresh failed: %s", exc)
+                self._creds = None
+
+        # If still no valid creds, run the installed-app flow
+        if not self._creds or not self._creds.valid:
+            if not self._credentials_path.exists():
+                raise FileNotFoundError(
+                    f"Gmail credentials file not found: {self._credentials_path}. "
+                    "Set GMAIL_CREDENTIALS_PATH or place credentials.json in /app/secrets/."
+                )
+            flow = InstalledAppFlow.from_client_secrets_file(
+                str(self._credentials_path), _SCOPES
+            )
+            self._creds = flow.run_local_server(port=0, open_browser=False)
+            self._persist_token()
+            logger.info("New OAuth token obtained and persisted")
+
+        return self._creds  # type: ignore[return-value]
+
+    def _persist_token(self) -> None:
+        """Write current credentials to disk so they survive restarts."""
+        if self._creds is None:
+            return
+        self._token_path.parent.mkdir(parents=True, exist_ok=True)
+        self._token_path.write_text(self._creds.to_json())
+        logger.debug("Token persisted to %s", self._token_path)
+
+    def invalidate(self) -> None:
+        """Discard cached credentials so the next call forces a refresh."""
+        self._creds = None
+
+
+# ---------------------------------------------------------------------------
+# Gmail API client
+# ---------------------------------------------------------------------------
+
+class GmailClient:
+    """Sends emails through the Gmail API.
+
+    Parameters
+    ----------
+    credential_manager:
+        Provides refreshable OAuth2 credentials.
+    user_id:
+        The Gmail user to send as. Defaults to ``"me"`` (the authenticated
+        user) or the value of ``GMAIL_USER_ID``.
+    """
+
+    def __init__(
+        self,
+        credential_manager: GmailCredentialManager,
+        user_id: str | None = None,
+    ) -> None:
+        self._cred_mgr = credential_manager
+        self._user_id = user_id or os.environ.get("GMAIL_USER_ID", "me")
+        self._service: Resource | None = None
+
+    # -- public API ----------------------------------------------------------
+
+    async def send(self, email_msg: InboundEmail) -> dict[str, Any]:
+        """Send an InboundEmail via the Gmail API.
+
+        Returns the Gmail API response dict on success.
+
+        Raises
+        ------
+        GmailSendError
+            Wraps authentication, HTTP, and unexpected errors with
+            categorized severity.
+        """
+        # The google-api-python-client is synchronous, so we offload
+        # the blocking call to a thread to keep the event loop free.
+        return await asyncio.to_thread(self._send_sync, email_msg)
+
+    # -- internal helpers ----------------------------------------------------
+
+    def _get_service(self) -> Resource:
+        """Build (or return cached) Gmail API service resource."""
+        if self._service is not None:
+            return self._service
+        creds = self._cred_mgr.get_credentials()
+        self._service = build("gmail", "v1", credentials=creds, cache_discovery=False)
+        return self._service
+
+    def _invalidate_service(self) -> None:
+        """Force credential and service refresh on next call."""
+        self._service = None
+        self._cred_mgr.invalidate()
+
+    def _build_mime(self, email_msg: InboundEmail) -> str:
+        """Construct a MIME message and return its base64url-encoded form."""
+        if email_msg.attachments or (email_msg.body_text and email_msg.body_html):
+            mime = MIMEMultipart("mixed")
+            # Add text/html alternative part
+            alt = MIMEMultipart("alternative")
+            if email_msg.body_text:
+                alt.attach(MIMEText(email_msg.body_text, "plain", "utf-8"))
+            if email_msg.body_html:
+                alt.attach(MIMEText(email_msg.body_html, "html", "utf-8"))
+            mime.attach(alt)
+            # Add attachments
+            for att in email_msg.attachments:
+                part = MIMEApplication(att.content)
+                part.add_header(
+                    "Content-Disposition", "attachment", filename=att.filename
+                )
+                part["Content-Type"] = att.content_type
+                mime.attach(part)
+        elif email_msg.body_html:
+            mime = MIMEText(email_msg.body_html, "html", "utf-8")  # type: ignore[assignment]
+        else:
+            mime = MIMEText(email_msg.body_text or "", "plain", "utf-8")  # type: ignore[assignment]
+
+        mime["From"] = email_msg.sender
+        mime["To"] = ", ".join(email_msg.recipients)
+        mime["Subject"] = email_msg.subject
+        if email_msg.message_id:
+            mime["Message-ID"] = email_msg.message_id
+
+        raw_bytes: bytes = mime.as_bytes()
+        return base64.urlsafe_b64encode(raw_bytes).decode("ascii")
+
+    def _send_sync(self, email_msg: InboundEmail) -> dict[str, Any]:
+        """Blocking send executed inside ``asyncio.to_thread``."""
+        raw_b64 = self._build_mime(email_msg)
+        body: dict[str, str] = {"raw": raw_b64}
+
+        try:
+            service = self._get_service()
+            result: dict[str, Any] = (
+                service.users()
+                .messages()
+                .send(userId=self._user_id, body=body)
+                .execute()
+            )
+            logger.info(
+                "Gmail API accepted message id=%s for %s",
+                result.get("id"),
+                email_msg.recipients,
+            )
+            return result
+
+        except HttpError as exc:
+            status = exc.resp.status if exc.resp else 0
+            if status == 401:
+                logger.warning("Gmail 401 — invalidating credentials and retrying")
+                self._invalidate_service()
+                raise GmailSendError(
+                    "Authentication failed; credentials invalidated for retry",
+                    retryable=True,
+                    status_code=status,
+                ) from exc
+            if status == 429:
+                logger.warning("Gmail 429 — rate limited")
+                raise GmailSendError(
+                    "Rate limited by Gmail API",
+                    retryable=True,
+                    status_code=status,
+                ) from exc
+            logger.error("Gmail API HTTP error %d: %s", status, exc)
+            raise GmailSendError(
+                f"Gmail API error (HTTP {status})",
+                retryable=400 <= status < 500 and status not in (400, 403, 404),
+                status_code=status,
+            ) from exc
+
+        except RefreshError as exc:
+            logger.error("OAuth refresh failed during send: %s", exc)
+            self._invalidate_service()
+            raise GmailSendError(
+                "OAuth token refresh failed",
+                retryable=True,
+                status_code=0,
+            ) from exc
+
+        except Exception as exc:
+            logger.exception("Unexpected error sending via Gmail API")
+            raise GmailSendError(
+                f"Unexpected error: {exc}",
+                retryable=False,
+                status_code=0,
+            ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Custom exception
+# ---------------------------------------------------------------------------
+
+class GmailSendError(Exception):
+    """Raised when sending via the Gmail API fails.
+
+    Attributes
+    ----------
+    retryable:
+        ``True`` if the caller should retry the operation.
+    status_code:
+        The HTTP status code from the Gmail API (0 if not applicable).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        status_code: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.status_code = status_code
