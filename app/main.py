@@ -2,6 +2,11 @@
 
 Wires the SMTP inbound adapter to the Gmail egress adapter via an
 asyncio.Queue and runs the event loop until a shutdown signal is received.
+
+OAuth2 credentials are validated synchronously at startup (before asyncio
+takes over). If no token exists, the console authorization flow runs and
+the user is prompted to paste an authorization code before the server
+accepts any SMTP connections.
 """
 
 import asyncio
@@ -57,11 +62,29 @@ async def _delivery_worker(
             queue.task_done()
 
 
-async def main() -> None:
+def _ensure_credentials(cred_manager: GmailCredentialManager) -> None:
+    """Run the OAuth2 flow synchronously before asyncio starts.
+
+    This guarantees the interactive console prompt (URL + code entry) has
+    full access to stdin/stdout and is never interrupted by the event loop
+    or a concurrent async task.
+    """
+    logger.info("Verifying Gmail OAuth2 credentials...")
+    try:
+        cred_manager.get_credentials()
+        logger.info("Gmail credentials OK")
+    except FileNotFoundError as exc:
+        logger.critical("%s", exc)
+        raise SystemExit(1) from exc
+    except Exception as exc:
+        logger.critical("Failed to obtain Gmail credentials: %s", exc, exc_info=True)
+        raise SystemExit(1) from exc
+
+
+async def main(cred_manager: GmailCredentialManager) -> None:
     logger.info("smtp2api version %s starting", __version__)
     queue: asyncio.Queue[InboundEmail] = asyncio.Queue()
 
-    cred_manager = GmailCredentialManager()
     gmail_client = GmailClient(cred_manager)
 
     require_auth = os.environ.get("SMTP_REQUIRE_AUTH", "false").lower() == "true"
@@ -94,4 +117,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    _cred_manager = GmailCredentialManager()
+    _ensure_credentials(_cred_manager)
+    asyncio.run(main(_cred_manager))

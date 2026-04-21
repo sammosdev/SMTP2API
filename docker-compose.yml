@@ -12,9 +12,9 @@ services:
       - .env
     volumes:
       # OAuth credentials and token — populated before first run
-      - secrets:/app/secrets
+      - ./secrets:/app/secrets
       # Application log output
-      - logs:/app/logs
+      - ./logs:/app/logs
     networks:
       - bot_network
     healthcheck:
@@ -24,10 +24,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
-
-volumes:
-  secrets:
-  logs:
 
 networks:
   bot_network:
