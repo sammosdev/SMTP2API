@@ -5,6 +5,9 @@
 dist/
 build/
 
+# Test output
+tests/
+
 # Environment files
 .env
 .env.local

@@ -9,7 +9,7 @@ services:
     ports:
       # Map host port 25 to the internal SMTP listener on 8025.
       # Override SMTP_PORT in .env to change the internal port.
-      - "25:8025"
+      - "25:25"
     env_file:
       - .env
     volumes:
