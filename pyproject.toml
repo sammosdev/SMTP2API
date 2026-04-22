@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smtp2api"
-version = "0.1.0"
+version = "0.1.1"
 description = "SMTP-to-Gmail API bridge"
 requires-python = ">=3.14"
 dependencies = [
@@ -25,3 +25,7 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
