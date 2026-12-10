@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=70", "wheel"]
+requires = ["setuptools>=70", "setuptools-scm>=8", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "smtp2api"
-version = "0.1.1"
+dynamic = ["version"]
 description = "SMTP-to-Gmail API bridge"
 requires-python = ">=3.14"
 dependencies = [
@@ -25,6 +25,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]
+
+[tool.setuptools_scm]
+fallback_version = "0.0.0.dev0"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

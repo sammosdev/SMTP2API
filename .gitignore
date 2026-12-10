@@ -1,6 +1,3 @@
-# Agents local settings
-.github/
-
 # Build output
 dist/
 build/

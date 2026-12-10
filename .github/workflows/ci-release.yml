@@ -1,0 +1,137 @@
+name: CI & Release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev]"
+
+      - name: Run unit tests
+        run: pytest -v
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      released: ${{ steps.semver.outputs.released }}
+      version: ${{ steps.semver.outputs.version }}
+      major_minor: ${{ steps.semver.outputs.major_minor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Compute next SemVer
+        id: semver
+        run: python .github/scripts/next_version.py
+
+      - name: Create git tag and GitHub Release
+        if: steps.semver.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TAG="v${{ steps.semver.outputs.version }}"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+          gh release create "$TAG" --title "$TAG" --generate-notes
+
+  docker:
+    needs: [test, release]
+    if: >-
+      always() &&
+      needs.test.result == 'success' &&
+      (github.event_name == 'pull_request' || (needs.release.result == 'success' && needs.release.outputs.released == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ github.event_name == 'push' && needs.release.outputs.version || '0.0.0.dev0' }}
+      MAJOR_MINOR: ${{ github.event_name == 'push' && needs.release.outputs.major_minor || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image for smoke test (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: smtp2api:ci-test
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+            SOURCE=https://github.com/${{ github.repository }}
+
+      - name: Smoke test Docker image
+        run: |
+          test "$(docker run --rm --entrypoint id smtp2api:ci-test -u)" = "1000"
+          docker run --rm --entrypoint python smtp2api:ci-test -c "from app._version import __version__; assert __version__ == '${{ env.VERSION }}', f'got {__version__}'"
+          docker run --rm --entrypoint python smtp2api:ci-test -c "import asyncio, socket; from app.adapters.inbound.smtp_handler import create_smtp_controller; loop = asyncio.new_event_loop(); ctrl = create_smtp_controller(asyncio.Queue(), loop, hostname='127.0.0.1', port=8025); ctrl.start(); s = socket.create_connection(('localhost', 8025), timeout=5); s.close(); ctrl.stop(); loop.close(); print('SMTP smoke test OK')"
+
+      - name: Login to GitHub Container Registry
+        if: github.event_name == 'push' && needs.release.outputs.released == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Docker Hub
+        if: github.event_name == 'push' && needs.release.outputs.released == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch images
+        if: github.event_name == 'push' && needs.release.outputs.released == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            REVISION=${{ github.sha }}
+            SOURCE=https://github.com/${{ github.repository }}
+          tags: |
+            ghcr.io/sammosdev/smtp2api:${{ env.VERSION }}
+            ghcr.io/sammosdev/smtp2api:${{ env.MAJOR_MINOR }}
+            ghcr.io/sammosdev/smtp2api:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/smtp2api:${{ env.VERSION }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/smtp2api:${{ env.MAJOR_MINOR }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/smtp2api:latest
