@@ -11,6 +11,7 @@ import email.utils
 import hmac
 import logging
 import os
+import ssl
 import uuid
 from email.message import EmailMessage
 import collections.abc
@@ -272,9 +273,26 @@ def create_smtp_controller(
         "hostname": hostname,
         "port": port,
     }
+
+    tls_cert = os.environ.get("SMTP_TLS_CERT_PATH", "").strip()
+    tls_key = os.environ.get("SMTP_TLS_KEY_PATH", "").strip()
+    if bool(tls_cert) != bool(tls_key):
+        raise ValueError(
+            "Both SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH must be set to enable STARTTLS"
+        )
+    if tls_cert and tls_key:
+        tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_context.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
+        kwargs["tls_context"] = tls_context
+
     if require_auth:
+        auth_require_tls = os.environ.get("SMTP_AUTH_REQUIRE_TLS", "false").lower() == "true"
+        if auth_require_tls and "tls_context" not in kwargs:
+            raise ValueError(
+                "SMTP_AUTH_REQUIRE_TLS=true requires SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH"
+            )
         kwargs["authenticator"] = _authenticator
-        kwargs["auth_require_tls"] = os.environ.get("SMTP_AUTH_REQUIRE_TLS", "false").lower() == "true"
+        kwargs["auth_require_tls"] = auth_require_tls
 
     controller = Controller(**kwargs)
     logger.info("SMTP controller configured on %s:%d", hostname, port)
