@@ -225,8 +225,12 @@ def _authenticator(
         logger.warning("SMTP AUTH configured but no credentials in env")
         return AuthResult(success=False, handled=False)
 
-    login = auth_data.login.decode("utf-8") if isinstance(auth_data.login, bytes) else auth_data.login
-    password = auth_data.password.decode("utf-8") if isinstance(auth_data.password, bytes) else auth_data.password
+    try:
+        login = auth_data.login.decode("utf-8") if isinstance(auth_data.login, bytes) else auth_data.login
+        password = auth_data.password.decode("utf-8") if isinstance(auth_data.password, bytes) else auth_data.password
+    except UnicodeDecodeError:
+        logger.warning("SMTP AUTH rejected non-UTF-8 credentials")
+        return AuthResult(success=False, handled=False)
 
     user_ok = hmac.compare_digest(login, expected_user)
     pass_ok = hmac.compare_digest(password, expected_pass)
