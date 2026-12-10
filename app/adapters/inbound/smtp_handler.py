@@ -32,9 +32,13 @@ def _parse_attachments(msg: EmailMessage) -> tuple[Attachment, ...]:
     """Extract attachment parts from a MIME message."""
     attachments: list[Attachment] = []
     for part in msg.iter_attachments():
-        payload: bytes = part.get_content()  # type: ignore[assignment]
-        if isinstance(payload, str):
-            payload = payload.encode("utf-8")
+        raw_payload = part.get_content()
+        if isinstance(raw_payload, email.message.Message):
+            payload = raw_payload.as_bytes()
+        elif isinstance(raw_payload, str):
+            payload = raw_payload.encode("utf-8")
+        else:
+            payload = bytes(raw_payload)
         attachments.append(
             Attachment(
                 filename=part.get_filename() or "untitled",
@@ -101,26 +105,11 @@ def parse_to_domain(
     subject: str = msg.get("Subject", "(no subject)")
     message_id: str = msg.get("Message-ID", "") or f"<{uuid.uuid4()}@local>"
 
-    # Extract plain text and HTML bodies
-    body_text: str | None = None
-    body_html: str | None = None
-
-    if msg.is_multipart():
-        for part in msg.walk():
-            ct = part.get_content_type()
-            disp = str(part.get("Content-Disposition", ""))
-            if "attachment" in disp:
-                continue
-            if ct == "text/plain" and body_text is None:
-                body_text = part.get_content()  # type: ignore[assignment]
-            elif ct == "text/html" and body_html is None:
-                body_html = part.get_content()  # type: ignore[assignment]
-    else:
-        ct = msg.get_content_type()
-        if ct == "text/plain":
-            body_text = msg.get_content()  # type: ignore[assignment]
-        elif ct == "text/html":
-            body_html = msg.get_content()  # type: ignore[assignment]
+    # Extract plain text and HTML bodies (ignores attachments & nested RFC822 parts)
+    plain_part = msg.get_body(preferencelist=("plain",))
+    html_part = msg.get_body(preferencelist=("html",))
+    body_text: str | None = plain_part.get_content() if plain_part is not None else None
+    body_html: str | None = html_part.get_content() if html_part is not None else None
 
     # Collect relevant headers (strip potentially sensitive auth headers)
     safe_headers: dict[str, str] = {}
