@@ -85,7 +85,7 @@ docker compose up -d
 
 Point your application's SMTP settings to:
 - **Host**: `localhost` (Internal network: `smtp2api`)
-- **Port**: `25` (Maps to internal `25`)
+- **Port**: `25` (Maps to internal `8025`)
 - **Encryption**: None / STARTTLS (As configured via `SMTP_AUTH_REQUIRE_TLS`)
 - **Authentication**: Optional (As configured via `SMTP_REQUIRE_AUTH`)
 
