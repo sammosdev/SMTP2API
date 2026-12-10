@@ -25,11 +25,12 @@ class InboundEmail:
     body_html: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
     attachments: tuple[Attachment, ...] = field(default_factory=tuple)
+    bcc: tuple[str, ...] = field(default_factory=tuple)
     received_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self):
         # Basic validation
         if not self.sender:
             raise ValueError("Sender is required")
-        if not self.recipients:
+        if not self.recipients and not self.bcc:
             raise ValueError("At least one recipient is required")
