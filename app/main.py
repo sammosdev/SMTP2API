@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 
 _MAX_DELIVERY_RETRIES = 5
+_SEND_TIMEOUT = 60.0
+_SHUTDOWN_DRAIN_TIMEOUT = 30.0
 
 
 async def _delivery_worker(
@@ -55,20 +57,16 @@ async def _delivery_worker(
             email_msg.recipients,
         )
         try:
-            result = await asyncio.wait_for(client.send(email_msg), timeout=60.0)
+            result = await asyncio.wait_for(client.send(email_msg), timeout=_SEND_TIMEOUT)
             logger.info(
                 "Delivered message id=%s to %s",
                 result.get("id"),
                 email_msg.recipients,
             )
             _retry_counts.pop(email_msg.message_id, None)
-        except asyncio.TimeoutError:
-            logger.error(
-                "Gmail API call timed out for message %s — check network connectivity",
-                email_msg.message_id,
-            )
-        except GmailSendError as exc:
-            if exc.retryable:
+        except (asyncio.TimeoutError, GmailSendError) as exc:
+            is_timeout = isinstance(exc, asyncio.TimeoutError)
+            if is_timeout or exc.retryable:
                 retries = _retry_counts.get(email_msg.message_id, 0) + 1
                 if retries > _MAX_DELIVERY_RETRIES:
                     logger.error(
@@ -79,12 +77,13 @@ async def _delivery_worker(
                     _retry_counts.pop(email_msg.message_id, None)
                 else:
                     delay = min(2 ** retries, 60)
+                    reason = "Gmail API call timed out" if is_timeout else f"Retryable Gmail error: {exc}"
                     logger.warning(
-                        "Retryable Gmail error (attempt %d/%d); retrying in %ds: %s",
+                        "%s (attempt %d/%d); retrying in %ds",
+                        reason,
                         retries,
                         _MAX_DELIVERY_RETRIES,
                         delay,
-                        exc,
                     )
                     _retry_counts[email_msg.message_id] = retries
                     await asyncio.sleep(delay)
@@ -155,14 +154,26 @@ async def main(cred_manager: GmailCredentialManager) -> None:
 
     await stop_event.wait()
 
+    controller.stop()
+    logger.info("SMTP server stopped")
+
+    # Flush call_soon_threadsafe(queue.put_nowait, ...) callbacks queued right before stop().
+    await asyncio.sleep(0)
+    if not worker.done():
+        try:
+            await asyncio.wait_for(queue.join(), timeout=_SHUTDOWN_DRAIN_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Shutdown drain timed out after %.1fs with %d message(s) remaining",
+                _SHUTDOWN_DRAIN_TIMEOUT,
+                queue.qsize(),
+            )
+
     worker.cancel()
     try:
         await worker
     except asyncio.CancelledError:
         pass
-
-    controller.stop()
-    logger.info("SMTP server stopped")
 
 
 if __name__ == "__main__":
