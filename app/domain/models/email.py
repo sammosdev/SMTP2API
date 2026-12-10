@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 
 
 @dataclass(frozen=True)
@@ -26,7 +25,6 @@ class InboundEmail:
     headers: dict[str, str] = field(default_factory=dict)
     attachments: tuple[Attachment, ...] = field(default_factory=tuple)
     bcc: tuple[str, ...] = field(default_factory=tuple)
-    received_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self):
         # Basic validation

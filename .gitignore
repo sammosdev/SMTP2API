@@ -5,8 +5,9 @@
 dist/
 build/
 
-# Test output
-tests/
+# Test / Python cache
+__pycache__/
+.pytest_cache/
 
 # Environment files
 .env
