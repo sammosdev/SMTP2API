@@ -298,7 +298,7 @@ class GmailClient:
             logger.error("Gmail API HTTP error %d: %s", status, exc)
             raise GmailSendError(
                 f"Gmail API error (HTTP {status})",
-                retryable=400 <= status < 500 and status not in (400, 403, 404),
+                retryable=status >= 500,
                 status_code=status,
             ) from exc
 
