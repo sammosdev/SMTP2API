@@ -34,6 +34,19 @@ _SCOPES: list[str] = ["https://www.googleapis.com/auth/gmail.send"]
 _DEFAULT_TOKEN_PATH = "/app/secrets/token.json"
 _DEFAULT_CREDENTIALS_PATH = "/app/secrets/credentials.json"
 
+_MANAGED_HEADERS: frozenset[str] = frozenset({
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "subject",
+    "message-id",
+    "content-type",
+    "content-transfer-encoding",
+    "content-disposition",
+    "mime-version",
+})
+
 
 # ---------------------------------------------------------------------------
 # OAuth credential management
@@ -257,6 +270,10 @@ class GmailClient:
         mime["Subject"] = email_msg.subject
         if email_msg.message_id:
             mime["Message-ID"] = email_msg.message_id
+        for key, value in email_msg.headers.items():
+            if key.lower() in _MANAGED_HEADERS or "\r" in key or "\n" in key:
+                continue
+            mime[key] = " ".join(str(value).splitlines())
 
         raw_bytes: bytes = mime.as_bytes()
         return base64.urlsafe_b64encode(raw_bytes).decode("ascii")
