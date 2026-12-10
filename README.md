@@ -89,6 +89,17 @@ Point your application's SMTP settings to:
 - **Encryption**: None / STARTTLS (As configured via `SMTP_AUTH_REQUIRE_TLS`)
 - **Authentication**: Optional (As configured via `SMTP_REQUIRE_AUTH`)
 
+## 📊 Status & Monitoring
+
+Check live Gmail OAuth2 token validity and queue/delivery counts inside the running container:
+
+```bash
+docker exec smtp2api python -m app.status
+docker exec smtp2api python -m app.status --json
+```
+
+Exits `0` when the Gmail API token is valid and `1` when invalid, expired, or unreachable. The internal status server binds to `127.0.0.1:8080` (`STATUS_HOST` / `STATUS_PORT`).
+
 ## 🏗️ Project Structure
 
 - `app/adapters/inbound/`: SMTP protocol handler and MIME parser.

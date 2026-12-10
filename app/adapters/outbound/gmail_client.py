@@ -6,10 +6,14 @@ the InboundEmail domain model into Gmail API send requests.
 
 import asyncio
 import base64
+import json
 import logging
 import os
 import sys
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -33,6 +37,7 @@ _SCOPES: list[str] = ["https://www.googleapis.com/auth/gmail.send"]
 # Default file paths (overridable via env vars)
 _DEFAULT_TOKEN_PATH = "/app/secrets/token.json"
 _DEFAULT_CREDENTIALS_PATH = "/app/secrets/credentials.json"
+_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 
 _MANAGED_HEADERS: frozenset[str] = frozenset({
     "from",
@@ -73,6 +78,7 @@ class GmailCredentialManager:
             or os.environ.get("GMAIL_CREDENTIALS_PATH", _DEFAULT_CREDENTIALS_PATH)
         )
         self._creds: Credentials | None = None
+        self._lock = threading.Lock()
 
     def get_credentials(self) -> Credentials:
         """Return valid OAuth2 credentials, refreshing or re-authorizing as needed."""
@@ -146,7 +152,61 @@ class GmailCredentialManager:
 
     def invalidate(self) -> None:
         """Discard cached credentials so the next call forces a refresh."""
-        self._creds = None
+        with self._lock:
+            self._creds = None
+
+    def check_status(self, timeout: float = 5.0) -> dict[str, Any]:
+        """Non-interactively verify OAuth2 token validity and scope with Google."""
+        with self._lock:
+            creds = self._creds
+            if creds is None:
+                if not self._token_path.exists():
+                    return {"ok": False, "status": "missing_token", "error": "OAuth token file not found"}
+                try:
+                    creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
+                    self._creds = creds
+                except Exception as exc:
+                    return {"ok": False, "status": "invalid_token_file", "error": str(exc)}
+
+            if creds.expired:
+                if not creds.refresh_token:
+                    return {"ok": False, "status": "expired", "error": "OAuth token expired with no refresh token"}
+                try:
+                    creds.refresh(Request())
+                    self._persist_token()
+                except Exception as exc:
+                    self._creds = None
+                    return {"ok": False, "status": "refresh_failed", "error": str(exc)}
+
+            token = getattr(creds, "token", None)
+            if not token:
+                return {"ok": False, "status": "missing_token", "error": "No access token available"}
+
+        body = urllib.parse.urlencode({"access_token": token}).encode("ascii")
+        req = urllib.request.Request(
+            _TOKENINFO_URL,
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return {"ok": False, "status": "invalid_token", "error": f"Token rejected by Google (HTTP {exc.code})"}
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return {"ok": False, "status": "unreachable", "error": str(exc)}
+
+        scopes = set(str(info.get("scope", "")).split())
+        if not set(_SCOPES).issubset(scopes):
+            return {"ok": False, "status": "missing_scope", "error": "Token lacks required gmail.send scope"}
+
+        try:
+            expires_in = int(info.get("expires_in", 0))
+        except (TypeError, ValueError):
+            expires_in = 0
+        return {"ok": True, "status": "ok", "expires_in": expires_in}
 
 
 # ---------------------------------------------------------------------------
