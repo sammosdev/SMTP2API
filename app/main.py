@@ -74,7 +74,6 @@ async def _delivery_worker(
                     result.get("id"),
                     email_msg.recipients,
                 )
-                _retry_counts.pop(email_msg.message_id, None)
             except (asyncio.TimeoutError, GmailSendError) as exc:
                 is_timeout = isinstance(exc, asyncio.TimeoutError)
                 if is_timeout or exc.retryable:
@@ -85,7 +84,6 @@ async def _delivery_worker(
                             _MAX_DELIVERY_RETRIES,
                             email_msg.message_id,
                         )
-                        _retry_counts.pop(email_msg.message_id, None)
                     else:
                         delay = min(2 ** retries, 60)
                         reason = "Gmail API call timed out" if is_timeout else f"Retryable Gmail error: {exc}"
@@ -111,6 +109,7 @@ async def _delivery_worker(
                 )
             finally:
                 if not requeued:
+                    _retry_counts.pop(email_msg.message_id, None)
                     queue.task_done()
     finally:
         pending = list(_retry_tasks)
