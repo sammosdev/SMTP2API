@@ -250,7 +250,10 @@ class GmailClient:
             mime = MIMEText(email_msg.body_text or "", "plain", "utf-8")  # type: ignore[assignment]
 
         mime["From"] = email_msg.sender
-        mime["To"] = ", ".join(email_msg.recipients)
+        if email_msg.recipients:
+            mime["To"] = ", ".join(email_msg.recipients)
+        if email_msg.bcc:
+            mime["Bcc"] = ", ".join(email_msg.bcc)
         mime["Subject"] = email_msg.subject
         if email_msg.message_id:
             mime["Message-ID"] = email_msg.message_id

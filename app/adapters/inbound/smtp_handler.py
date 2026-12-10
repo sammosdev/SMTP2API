@@ -7,6 +7,7 @@ and hands them off to an internal asyncio.Queue for async processing.
 import asyncio
 import email
 import email.policy
+import email.utils
 import hmac
 import logging
 import os
@@ -44,7 +45,12 @@ def _parse_attachments(msg: EmailMessage) -> tuple[Attachment, ...]:
     return tuple(attachments)
 
 
-def parse_to_domain(raw: bytes) -> InboundEmail:
+def parse_to_domain(
+    raw: bytes,
+    *,
+    mail_from: str | None = None,
+    rcpt_tos: collections.abc.Sequence[str] | None = None,
+) -> InboundEmail:
     """Parse raw MIME bytes into the normalized InboundEmail domain model.
 
     Raises ``ValueError`` when critical fields are missing or the MIME
@@ -54,17 +60,42 @@ def parse_to_domain(raw: bytes) -> InboundEmail:
         raw, policy=email.policy.default
     )  # type: ignore[assignment]
 
-    sender: str = msg.get("From", "")
-    recipients: list[str] = [
-        addr.strip()
-        for addr in (msg.get("To", "")).split(",")
-        if addr.strip()
-    ]
-    cc_raw: str = msg.get("Cc", "") or ""
-    if cc_raw:
-        recipients.extend(
-            addr.strip() for addr in cc_raw.split(",") if addr.strip()
-        )
+    sender: str = (msg.get("From", "") or "").strip() or (mail_from or "").strip()
+    recipients: list[str] = []
+    known_addrs: set[str] = set()
+    for name, addr in email.utils.getaddresses(
+        msg.get_all("To", []) + msg.get_all("Cc", [])
+    ):
+        addr = addr.strip()
+        if not addr:
+            continue
+        recipients.append(email.utils.formataddr((name, addr)))
+        known_addrs.add(addr.lower())
+
+    bcc: list[str] = []
+    seen_bcc: set[str] = set()
+    for name, addr in email.utils.getaddresses(msg.get_all("Bcc", [])):
+        addr = addr.strip()
+        if not addr:
+            continue
+        low = addr.lower()
+        if low not in known_addrs and low not in seen_bcc:
+            bcc.append(email.utils.formataddr((name, addr)))
+            seen_bcc.add(low)
+
+    env_rcpts = [addr.strip() for addr in (rcpt_tos or ()) if addr and addr.strip()]
+    if not recipients and env_rcpts:
+        for addr in env_rcpts:
+            low = addr.lower()
+            if low not in seen_bcc:
+                recipients.append(addr)
+                known_addrs.add(low)
+    else:
+        for addr in env_rcpts:
+            low = addr.lower()
+            if low not in known_addrs and low not in seen_bcc:
+                bcc.append(addr)
+                seen_bcc.add(low)
 
     subject: str = msg.get("Subject", "(no subject)")
     message_id: str = msg.get("Message-ID", "") or f"<{uuid.uuid4()}@local>"
@@ -92,7 +123,7 @@ def parse_to_domain(raw: bytes) -> InboundEmail:
 
     # Collect relevant headers (strip potentially sensitive auth headers)
     safe_headers: dict[str, str] = {}
-    skip_headers = {"authorization", "dkim-signature", "x-google-smtp-source"}
+    skip_headers = {"authorization", "bcc", "dkim-signature", "x-google-smtp-source"}
     for key in msg.keys():
         if key.lower() not in skip_headers:
             safe_headers[key] = str(msg[key])
@@ -106,6 +137,7 @@ def parse_to_domain(raw: bytes) -> InboundEmail:
         body_html=body_html,
         headers=safe_headers,
         attachments=_parse_attachments(msg),
+        bcc=tuple(bcc),
     )
 
 
@@ -158,7 +190,11 @@ class SMTPInboundHandler:
             return "550 Malformed message"
 
         try:
-            domain_email = parse_to_domain(raw)
+            domain_email = parse_to_domain(
+                raw,
+                mail_from=envelope.mail_from,
+                rcpt_tos=envelope.rcpt_tos,
+            )
         except Exception as exc:
             logger.error("MIME parsing failed: %s", exc, exc_info=True)
             return "550 Malformed message"
