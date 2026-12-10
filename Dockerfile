@@ -41,6 +41,6 @@ RUN mkdir -p /app/secrets /app/logs && \
 USER appuser
 
 # SMTP port (internal, mapped in docker-compose)
-EXPOSE 25
+EXPOSE 8025
 
 CMD ["python", "-m", "app.main"]
