@@ -3,8 +3,11 @@
 # ---- build stage ----
 FROM python:3.14-slim-bookworm AS builder
 
+ARG VERSION=0.0.0.dev0
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
 
 WORKDIR /build
 
@@ -19,6 +22,16 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 # ---- runtime stage ----
 FROM python:3.14-slim-bookworm AS runtime
+
+ARG VERSION=0.0.0.dev0
+ARG REVISION=""
+ARG SOURCE="https://github.com/sammosdev/SMTP2API"
+
+LABEL org.opencontainers.image.title="SMTP2API" \
+      org.opencontainers.image.description="SMTP-to-Gmail API bridge" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="${SOURCE}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

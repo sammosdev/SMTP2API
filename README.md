@@ -99,3 +99,18 @@ Point your application's SMTP settings to:
 - `app/domain/models/`: Agnostic email data models.
 - `app/main.py`: Application wiring and entry point.
 
+## 🏷️ Versioning & Releases (SemVer)
+
+Releases are automated on every merge to `main` via [ci-release.yml](.github/workflows/ci-release.yml) using **Conventional Commits** and `setuptools-scm`:
+
+- `fix:` / `perf:` → **patch** (`0.1.1` → `0.1.2`)
+- `feat:` → **minor** (`0.1.1` → `0.2.0`)
+- `feat!:` / `fix!:` / `BREAKING CHANGE:` → **major** (`0.1.1` → `1.0.0`)
+- `chore:`, `docs:`, `ci:`, `test:` → runs tests and image smoke test without creating a release
+
+Each release creates a `vX.Y.Z` git tag + GitHub Release, bakes `X.Y.Z` into `app._version.__version__` and OCI image labels, and pushes `X.Y.Z`, `X.Y`, and `latest` (`linux/amd64`, `linux/arm64`) to **GHCR** (`ghcr.io/sammosdev/smtp2api`) and **Docker Hub** (`<DOCKERHUB_USERNAME>/smtp2api`).
+
+**Required GitHub Actions Secrets** (for Docker Hub publishing):
+- `DOCKERHUB_USERNAME`
+- `DOCKERHUB_TOKEN`
+
