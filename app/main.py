@@ -22,6 +22,7 @@ from app.adapters.outbound.gmail_client import (
     GmailSendError,
 )
 from app.domain.models.email import InboundEmail
+from app.status import DeliveryStats, start_status_server
 
 _log_level_str = os.environ.get("LOG_LEVEL", "INFO").upper()
 _log_level = getattr(logging, _log_level_str, None)
@@ -45,10 +46,15 @@ _SHUTDOWN_DRAIN_TIMEOUT = 30.0
 async def _delivery_worker(
     queue: asyncio.Queue[InboundEmail],
     client: GmailClient,
+    stats: DeliveryStats | None = None,
 ) -> None:
     """Consume InboundEmail objects from the queue and forward via Gmail."""
     _retry_counts: dict[str, int] = {}
     _retry_tasks: set[asyncio.Task[None]] = set()
+
+    def _sync_retrying() -> None:
+        if stats is not None:
+            stats.retrying = len(_retry_tasks)
 
     async def _requeue_later(msg: InboundEmail, delay: float) -> None:
         try:
@@ -74,6 +80,8 @@ async def _delivery_worker(
                     result.get("id"),
                     email_msg.recipients,
                 )
+                if stats is not None:
+                    stats.record_sent()
             except (asyncio.TimeoutError, GmailSendError) as exc:
                 is_timeout = isinstance(exc, asyncio.TimeoutError)
                 if is_timeout or exc.retryable:
@@ -84,6 +92,8 @@ async def _delivery_worker(
                             _MAX_DELIVERY_RETRIES,
                             email_msg.message_id,
                         )
+                        if stats is not None:
+                            stats.record_failure(f"Max retries exceeded: {exc or 'timeout'}")
                     else:
                         delay = min(2 ** retries, 60)
                         reason = "Gmail API call timed out" if is_timeout else f"Retryable Gmail error: {exc}"
@@ -94,19 +104,29 @@ async def _delivery_worker(
                             _MAX_DELIVERY_RETRIES,
                             delay,
                         )
+                        if stats is not None:
+                            stats.record_retry_error(reason)
                         _retry_counts[email_msg.message_id] = retries
                         task = asyncio.create_task(_requeue_later(email_msg, delay))
                         _retry_tasks.add(task)
-                        task.add_done_callback(_retry_tasks.discard)
+                        _sync_retrying()
+                        def _on_retry_done(done: asyncio.Task[None]) -> None:
+                            _retry_tasks.discard(done)
+                            _sync_retrying()
+                        task.add_done_callback(_on_retry_done)
                         requeued = True
                 else:
                     logger.error("Permanent delivery failure for %s: %s", email_msg.message_id, exc)
-            except Exception:
+                    if stats is not None:
+                        stats.record_failure(str(exc))
+            except Exception as exc:
                 logger.exception(
                     "CRITICAL: delivery worker crashed for message %s — "
                     "check credentials and token",
                     email_msg.message_id,
                 )
+                if stats is not None:
+                    stats.record_failure(str(exc))
             finally:
                 if not requeued:
                     _retry_counts.pop(email_msg.message_id, None)
@@ -117,6 +137,7 @@ async def _delivery_worker(
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        _sync_retrying()
 
 
 def _ensure_credentials(cred_manager: GmailCredentialManager) -> None:
@@ -141,6 +162,7 @@ def _ensure_credentials(cred_manager: GmailCredentialManager) -> None:
 async def main(cred_manager: GmailCredentialManager) -> None:
     logger.info("smtp2api version %s starting", __version__)
     queue: asyncio.Queue[InboundEmail] = asyncio.Queue()
+    stats = DeliveryStats()
 
     gmail_client = GmailClient(cred_manager)
 
@@ -149,6 +171,8 @@ async def main(cred_manager: GmailCredentialManager) -> None:
     controller = create_smtp_controller(queue, loop, require_auth=require_auth)
     controller.start()
     logger.info("SMTP server started")
+
+    status_server = await start_status_server(queue, cred_manager, stats)
 
     stop_event = asyncio.Event()
 
@@ -159,7 +183,7 @@ async def main(cred_manager: GmailCredentialManager) -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, _shutdown)
 
-    worker = asyncio.create_task(_delivery_worker(queue, gmail_client))
+    worker = asyncio.create_task(_delivery_worker(queue, gmail_client, stats))
 
     def _on_worker_done(task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
@@ -193,6 +217,9 @@ async def main(cred_manager: GmailCredentialManager) -> None:
         await worker
     except asyncio.CancelledError:
         pass
+
+    status_server.close()
+    await status_server.wait_closed()
 
 
 if __name__ == "__main__":

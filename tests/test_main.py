@@ -1,6 +1,7 @@
 """Tests for delivery worker timeout retries and graceful shutdown drain."""
 
 import asyncio
+import os
 import unittest
 from unittest.mock import patch
 
@@ -128,6 +129,7 @@ class TestDeliveryWorkerAndShutdown(unittest.TestCase):
                 signal_handlers[0]()
 
             with (
+                patch.dict(os.environ, {"STATUS_PORT": "0"}),
                 patch.object(app_main, "GmailClient", _SlowClient),
                 patch.object(app_main, "create_smtp_controller", _fake_create_controller),
                 patch.object(loop, "add_signal_handler", _capture_signal_handler),
@@ -177,6 +179,7 @@ class TestDeliveryWorkerAndShutdown(unittest.TestCase):
                 signal_handlers[0]()
 
             with (
+                patch.dict(os.environ, {"STATUS_PORT": "0"}),
                 patch.object(app_main, "GmailClient", _StuckClient),
                 patch.object(app_main, "create_smtp_controller", _fake_create_controller),
                 patch.object(app_main, "_SHUTDOWN_DRAIN_TIMEOUT", 0.05, create=True),
