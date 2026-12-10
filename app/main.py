@@ -48,56 +48,76 @@ async def _delivery_worker(
 ) -> None:
     """Consume InboundEmail objects from the queue and forward via Gmail."""
     _retry_counts: dict[str, int] = {}
-    while True:
-        email_msg = await queue.get()
-        logger.info(
-            "Processing message %s from=%s to=%s",
-            email_msg.message_id,
-            email_msg.sender,
-            email_msg.recipients,
-        )
+    _retry_tasks: set[asyncio.Task[None]] = set()
+
+    async def _requeue_later(msg: InboundEmail, delay: float) -> None:
         try:
-            result = await asyncio.wait_for(client.send(email_msg), timeout=_SEND_TIMEOUT)
-            logger.info(
-                "Delivered message id=%s to %s",
-                result.get("id"),
-                email_msg.recipients,
-            )
-            _retry_counts.pop(email_msg.message_id, None)
-        except (asyncio.TimeoutError, GmailSendError) as exc:
-            is_timeout = isinstance(exc, asyncio.TimeoutError)
-            if is_timeout or exc.retryable:
-                retries = _retry_counts.get(email_msg.message_id, 0) + 1
-                if retries > _MAX_DELIVERY_RETRIES:
-                    logger.error(
-                        "Max retries (%d) exceeded for %s — dropping message",
-                        _MAX_DELIVERY_RETRIES,
-                        email_msg.message_id,
-                    )
-                    _retry_counts.pop(email_msg.message_id, None)
-                else:
-                    delay = min(2 ** retries, 60)
-                    reason = "Gmail API call timed out" if is_timeout else f"Retryable Gmail error: {exc}"
-                    logger.warning(
-                        "%s (attempt %d/%d); retrying in %ds",
-                        reason,
-                        retries,
-                        _MAX_DELIVERY_RETRIES,
-                        delay,
-                    )
-                    _retry_counts[email_msg.message_id] = retries
-                    await asyncio.sleep(delay)
-                    await queue.put(email_msg)
-            else:
-                logger.error("Permanent delivery failure for %s: %s", email_msg.message_id, exc)
-        except Exception:
-            logger.exception(
-                "CRITICAL: delivery worker crashed for message %s — "
-                "check credentials and token",
-                email_msg.message_id,
-            )
+            await asyncio.sleep(delay)
+            await queue.put(msg)
         finally:
             queue.task_done()
+
+    try:
+        while True:
+            email_msg = await queue.get()
+            requeued = False
+            logger.info(
+                "Processing message %s from=%s to=%s",
+                email_msg.message_id,
+                email_msg.sender,
+                email_msg.recipients,
+            )
+            try:
+                result = await asyncio.wait_for(client.send(email_msg), timeout=_SEND_TIMEOUT)
+                logger.info(
+                    "Delivered message id=%s to %s",
+                    result.get("id"),
+                    email_msg.recipients,
+                )
+                _retry_counts.pop(email_msg.message_id, None)
+            except (asyncio.TimeoutError, GmailSendError) as exc:
+                is_timeout = isinstance(exc, asyncio.TimeoutError)
+                if is_timeout or exc.retryable:
+                    retries = _retry_counts.get(email_msg.message_id, 0) + 1
+                    if retries > _MAX_DELIVERY_RETRIES:
+                        logger.error(
+                            "Max retries (%d) exceeded for %s — dropping message",
+                            _MAX_DELIVERY_RETRIES,
+                            email_msg.message_id,
+                        )
+                        _retry_counts.pop(email_msg.message_id, None)
+                    else:
+                        delay = min(2 ** retries, 60)
+                        reason = "Gmail API call timed out" if is_timeout else f"Retryable Gmail error: {exc}"
+                        logger.warning(
+                            "%s (attempt %d/%d); retrying in %ds",
+                            reason,
+                            retries,
+                            _MAX_DELIVERY_RETRIES,
+                            delay,
+                        )
+                        _retry_counts[email_msg.message_id] = retries
+                        task = asyncio.create_task(_requeue_later(email_msg, delay))
+                        _retry_tasks.add(task)
+                        task.add_done_callback(_retry_tasks.discard)
+                        requeued = True
+                else:
+                    logger.error("Permanent delivery failure for %s: %s", email_msg.message_id, exc)
+            except Exception:
+                logger.exception(
+                    "CRITICAL: delivery worker crashed for message %s — "
+                    "check credentials and token",
+                    email_msg.message_id,
+                )
+            finally:
+                if not requeued:
+                    queue.task_done()
+    finally:
+        pending = list(_retry_tasks)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _ensure_credentials(cred_manager: GmailCredentialManager) -> None:
