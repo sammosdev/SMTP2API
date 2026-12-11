@@ -128,10 +128,18 @@ async def start_status_server(
         try:
             try:
                 request_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
-            except TimeoutError:
+            except TimeoutError, ValueError, OSError:
                 return
             if not request_line:
                 return
+
+            for _ in range(64):
+                try:
+                    header_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                except TimeoutError, ValueError, OSError:
+                    return
+                if not header_line or header_line in (b"\r\n", b"\n"):
+                    break
 
             parts = request_line.decode("ascii", errors="replace").split()
             method = parts[0] if len(parts) >= 1 else ""
@@ -198,7 +206,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"SMTP2API unreachable at {args.url}: {exc}", file=sys.stderr)
         return 1
 
-    data = json.loads(raw_body.decode("utf-8"))
+    try:
+        data = json.loads(raw_body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        print(f"Invalid status response from {args.url}: {exc}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(data, indent=2))
     else:

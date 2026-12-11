@@ -80,28 +80,41 @@ class GmailCredentialManager:
         self._creds: Credentials | None = None
         self._lock = threading.Lock()
 
-    def get_credentials(self) -> Credentials:
-        """Return valid OAuth2 credentials, refreshing or re-authorizing as needed."""
-        if self._creds and self._creds.valid:
-            return self._creds
-
-        # Attempt to load persisted token
-        if self._token_path.exists():
-            self._creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
-
-        # Refresh expired token
-        if self._creds and self._creds.expired and self._creds.refresh_token:
+    def _load_and_refresh_locked(self) -> tuple[Credentials | None, dict[str, Any] | None]:
+        """Load cached/persisted credentials and refresh if expired. Caller must hold ``self._lock``."""
+        creds = self._creds
+        if creds is None:
+            if not self._token_path.exists():
+                return None, {"ok": False, "status": "missing_token", "error": "OAuth token file not found"}
             try:
-                self._creds.refresh(Request())
+                creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
+                self._creds = creds
+            except Exception as exc:
+                return None, {"ok": False, "status": "invalid_token_file", "error": str(exc)}
+
+        if creds.expired:
+            if not creds.refresh_token:
+                return None, {"ok": False, "status": "expired", "error": "OAuth token expired with no refresh token"}
+            try:
+                creds.refresh(Request())
                 self._persist_token()
                 logger.info("OAuth token refreshed successfully")
-                return self._creds
-            except RefreshError as exc:
+            except Exception as exc:
                 logger.error("Token refresh failed: %s", exc)
                 self._creds = None
+                return None, {"ok": False, "status": "refresh_failed", "error": str(exc)}
 
-        # If still no valid creds, run the headless authorization flow
-        if not self._creds or not self._creds.valid:
+        return creds, None
+
+    def get_credentials(self) -> Credentials:
+        """Return valid OAuth2 credentials, refreshing or re-authorizing as needed."""
+        with self._lock:
+            creds, _error = self._load_and_refresh_locked()
+            if creds and creds.valid:
+                return creds
+
+        # If still no valid creds, run the headless authorization flow outside the lock
+        if not creds or not creds.valid:
             if not self._credentials_path.exists():
                 raise FileNotFoundError(
                     f"Gmail credentials file not found: {self._credentials_path}. "
@@ -132,11 +145,13 @@ class GmailCredentialManager:
             )
             code = input("Paste the authorization code here: ").strip()
             flow.fetch_token(code=code)
-            self._creds = flow.credentials
-            self._persist_token()
+            with self._lock:
+                creds = flow.credentials
+                self._creds = creds
+                self._persist_token()
             logger.info("New OAuth token obtained and persisted")
 
-        return self._creds  # type: ignore[return-value]
+        return creds  # type: ignore[return-value]
 
     def _persist_token(self) -> None:
         """Write current credentials to disk so they survive restarts."""
@@ -154,25 +169,9 @@ class GmailCredentialManager:
     def check_status(self, timeout: float = 5.0) -> dict[str, Any]:
         """Non-interactively verify OAuth2 token validity and scope with Google."""
         with self._lock:
-            creds = self._creds
-            if creds is None:
-                if not self._token_path.exists():
-                    return {"ok": False, "status": "missing_token", "error": "OAuth token file not found"}
-                try:
-                    creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
-                    self._creds = creds
-                except Exception as exc:
-                    return {"ok": False, "status": "invalid_token_file", "error": str(exc)}
-
-            if creds.expired:
-                if not creds.refresh_token:
-                    return {"ok": False, "status": "expired", "error": "OAuth token expired with no refresh token"}
-                try:
-                    creds.refresh(Request())
-                    self._persist_token()
-                except Exception as exc:
-                    self._creds = None
-                    return {"ok": False, "status": "refresh_failed", "error": str(exc)}
+            creds, error = self._load_and_refresh_locked()
+            if error is not None:
+                return error
 
             token = getattr(creds, "token", None)
             if not token:
@@ -189,9 +188,12 @@ class GmailCredentialManager:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 info = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
+            code = exc.code
             exc.close()
-            return {"ok": False, "status": "invalid_token", "error": f"Token rejected by Google (HTTP {exc.code})"}
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if code in (400, 401):
+                return {"ok": False, "status": "invalid_token", "error": f"Token rejected by Google (HTTP {code})"}
+            return {"ok": False, "status": "unreachable", "error": f"Google tokeninfo returned HTTP {code}"}
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             return {"ok": False, "status": "unreachable", "error": str(exc)}
 
         scopes = set(str(info.get("scope", "")).split())
