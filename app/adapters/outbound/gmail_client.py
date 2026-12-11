@@ -195,9 +195,12 @@ class GmailCredentialManager:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 info = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
+            code = exc.code
             exc.close()
-            return {"ok": False, "status": "invalid_token", "error": f"Token rejected by Google (HTTP {exc.code})"}
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if code in (400, 401):
+                return {"ok": False, "status": "invalid_token", "error": f"Token rejected by Google (HTTP {code})"}
+            return {"ok": False, "status": "unreachable", "error": f"Google tokeninfo returned HTTP {code}"}
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             return {"ok": False, "status": "unreachable", "error": str(exc)}
 
         scopes = set(str(info.get("scope", "")).split())

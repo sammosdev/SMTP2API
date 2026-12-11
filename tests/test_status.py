@@ -201,6 +201,57 @@ class TestGmailCredentialStatus(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(results, [fake_creds])
 
+    def test_check_status_5xx_and_429_reported_as_unreachable(self) -> None:
+        for code in (429, 500, 503):
+            with self.subTest(status_code=code):
+                with tempfile.TemporaryDirectory() as tmp:
+                    token_path = Path(tmp) / "token.json"
+                    token_path.write_text("{}")
+                    mgr = GmailCredentialManager(token_path=str(token_path))
+                    fake_creds = SimpleNamespace(valid=True, expired=False, token="secret-tok", refresh_token="rt")
+                    http_err = urllib.error.HTTPError(
+                        "https://oauth2.googleapis.com/tokeninfo",
+                        code,
+                        "Err",
+                        None,  # type: ignore[arg-type]
+                        io.BytesIO(b"err"),
+                    )
+                    with (
+                        patch("app.adapters.outbound.gmail_client.Credentials") as creds_cls,
+                        patch("app.adapters.outbound.gmail_client.urllib.request.urlopen", side_effect=http_err),
+                    ):
+                        creds_cls.from_authorized_user_file.return_value = fake_creds
+                        res = mgr.check_status()
+
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["status"], "unreachable")
+
+    def test_check_status_non_json_response_reported_as_unreachable(self) -> None:
+        class _HtmlResp:
+            def read(self) -> bytes:
+                return b"<html>502 Bad Gateway</html>"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            token_path = Path(tmp) / "token.json"
+            token_path.write_text("{}")
+            mgr = GmailCredentialManager(token_path=str(token_path))
+            fake_creds = SimpleNamespace(valid=True, expired=False, token="secret-tok", refresh_token="rt")
+            with (
+                patch("app.adapters.outbound.gmail_client.Credentials") as creds_cls,
+                patch("app.adapters.outbound.gmail_client.urllib.request.urlopen", return_value=_HtmlResp()),
+            ):
+                creds_cls.from_authorized_user_file.return_value = fake_creds
+                res = mgr.check_status()
+
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "unreachable")
+
 
 class TestStatusHttpAndCli(unittest.TestCase):
     def test_status_server_returns_200_and_cli_exits_0_when_healthy(self) -> None:
@@ -339,6 +390,29 @@ class TestStatusHttpAndCli(unittest.TestCase):
 
         resp = asyncio.run(run())
         self.assertTrue(resp.startswith(b"HTTP/1.1 200 OK"))
+
+    def test_cli_returns_1_on_non_json_response(self) -> None:
+        from app.status import main as status_cli
+
+        class _HtmlResp:
+            def read(self) -> bytes:
+                return b"<html>not json</html>"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        err = io.StringIO()
+        with (
+            patch("app.status.urllib.request.urlopen", return_value=_HtmlResp()),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = status_cli(["--url", "http://127.0.0.1:8080/status"])
+
+        self.assertEqual(rc, 1)
+        self.assertIn("invalid status response", err.getvalue().lower())
 
 
 class TestDeliveryWorkerStats(unittest.TestCase):
