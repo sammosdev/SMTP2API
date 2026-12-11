@@ -316,6 +316,33 @@ class TestDeliveryWorkerAndShutdown(unittest.TestCase):
         calls = self._run_two_phase_retry_leak_check("<boom@test>", RuntimeError("boom"))
         self.assertEqual(calls, app_main._MAX_DELIVERY_RETRIES + 1)
 
+    def test_main_stops_controller_if_status_server_fails_to_start(self) -> None:
+        events: list[str] = []
+
+        class _FakeController:
+            def start(self) -> None:
+                events.append("start")
+
+            def stop(self) -> None:
+                events.append("stop")
+
+        class _FakeClient:
+            def __init__(self, _cred_mgr) -> None:
+                pass
+
+        async def _failing_status_server(*_args, **_kwargs):
+            raise OSError("Address already in use")
+
+        with (
+            patch.object(app_main, "GmailClient", _FakeClient),
+            patch.object(app_main, "create_smtp_controller", lambda *_a, **_kw: _FakeController()),
+            patch.object(app_main, "start_status_server", _failing_status_server),
+        ):
+            with self.assertRaises(OSError):
+                asyncio.run(app_main.main(object()))  # type: ignore[arg-type]
+
+        self.assertEqual(events, ["start", "stop"])
+
 
 if __name__ == "__main__":
     unittest.main()

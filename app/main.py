@@ -173,7 +173,11 @@ async def main(cred_manager: GmailCredentialManager) -> None:
     controller.start()
     logger.info("SMTP server started")
 
-    status_server = await start_status_server(queue, cred_manager, stats)
+    try:
+        status_server = await start_status_server(queue, cred_manager, stats)
+    except Exception:
+        controller.stop()
+        raise
 
     stop_event = asyncio.Event()
 
