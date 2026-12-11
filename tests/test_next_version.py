@@ -80,6 +80,25 @@ class TestNextVersion(unittest.TestCase):
         ]
         self.assertIsNone(nv.compute_next_version((0, 1, 1), commits))
 
+    def test_format_outputs_includes_real_build_version(self) -> None:
+        nv = _load_next_version()
+        self.assertEqual(
+            nv.format_outputs((0, 3, 1), "0.3.2", allow_release=True),
+            ["released=true", "version=0.3.2", "major_minor=0.3", "build_version=0.3.2"],
+        )
+        self.assertEqual(
+            nv.format_outputs((0, 3, 1), None, allow_release=True),
+            ["released=false", "version=", "major_minor=", "build_version=0.3.1"],
+        )
+        self.assertEqual(
+            nv.format_outputs((0, 3, 1), "0.3.2", allow_release=False),
+            ["released=false", "version=", "major_minor=", "build_version=0.3.2"],
+        )
+        self.assertEqual(
+            nv.format_outputs((0, 3, 1), None, allow_release=False),
+            ["released=false", "version=", "major_minor=", "build_version=0.3.1"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
