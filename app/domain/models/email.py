@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 @dataclass(frozen=True)
 class Attachment:
     """Represents a file attached to an email."""
+
     filename: str
     content_type: str
     content: bytes
@@ -16,6 +17,7 @@ class InboundEmail:
     Normalized domain model for an incoming email message.
     This model is agnostic of the transport layer (SMTP/MIME).
     """
+
     message_id: str
     sender: str
     recipients: tuple[str, ...]

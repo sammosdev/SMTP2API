@@ -34,7 +34,7 @@ class TestDeliveryWorkerAndShutdown(unittest.TestCase):
                     nonlocal calls
                     calls += 1
                     if calls == 1:
-                        raise asyncio.TimeoutError()
+                        raise TimeoutError()
                     return {"id": "ok-1"}
 
             queue: asyncio.Queue[InboundEmail] = asyncio.Queue()
@@ -65,7 +65,7 @@ class TestDeliveryWorkerAndShutdown(unittest.TestCase):
                 async def send(self, email_msg: InboundEmail) -> dict:
                     nonlocal calls
                     calls += 1
-                    raise asyncio.TimeoutError()
+                    raise TimeoutError()
 
             queue: asyncio.Queue[InboundEmail] = asyncio.Queue()
             await queue.put(_sample_email("<timeout-drop@test>"))

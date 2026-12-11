@@ -112,14 +112,22 @@ Exits `0` when the Gmail API token is valid and `1` when invalid, expired, or un
 
 ## 🏷️ Versioning & Releases (SemVer)
 
-Releases are automated on every merge to `main` via [ci-release.yml](.github/workflows/ci-release.yml) using **Conventional Commits** and `setuptools-scm`:
+CI and releases are automated via the 5-stage pipeline in [ci-release.yml](.github/workflows/ci-release.yml) (`lint` → `test` → `build` → `scan` → `package`):
+
+1. **Lint**: `ruff` lint/format checks and `mypy` type checking.
+2. **Test**: Fast unit tests (`pytest -m "not integration"`), followed by real-socket integration tests (`pytest -m integration`).
+3. **Build**: Builds the `linux/amd64` Docker image and runs container smoke tests.
+4. **Scan Image**: Scans the built image with Trivy and blocks on fixable `CRITICAL` vulnerabilities.
+5. **Package**: On `main` merges with a SemVer bump, pushes multi-arch (`linux/amd64`, `linux/arm64`) images to **GHCR** (`ghcr.io/sammosdev/smtp2api`) and **Docker Hub** (`<DOCKERHUB_USERNAME>/smtp2api`), then creates the `vX.Y.Z` git tag and GitHub Release.
+
+Releases use **Conventional Commits** and `setuptools-scm`:
 
 - `fix:` / `perf:` → **patch** (`0.1.1` → `0.1.2`)
 - `feat:` → **minor** (`0.1.1` → `0.2.0`)
 - `feat!:` / `fix!:` / `BREAKING CHANGE:` → **major** (`0.1.1` → `1.0.0`)
-- `chore:`, `docs:`, `ci:`, `test:` → runs tests and image smoke test without creating a release
+- `chore:`, `docs:`, `ci:`, `test:` → runs `lint`, `test`, `build`, and `scan` without creating a release
 
-Each release creates a `vX.Y.Z` git tag + GitHub Release, bakes `X.Y.Z` into `app._version.__version__` and OCI image labels, and pushes `X.Y.Z`, `X.Y`, and `latest` (`linux/amd64`, `linux/arm64`) to **GHCR** (`ghcr.io/sammosdev/smtp2api`) and **Docker Hub** (`<DOCKERHUB_USERNAME>/smtp2api`).
+Each release bakes `X.Y.Z` into `app._version.__version__` and OCI image labels, and pushes `X.Y.Z`, `X.Y`, and `latest`.
 
 **Required GitHub Actions Secrets** (for Docker Hub publishing):
 - `DOCKERHUB_USERNAME`
