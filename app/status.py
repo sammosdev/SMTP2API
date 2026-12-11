@@ -9,7 +9,7 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from app._version import __version__
@@ -21,14 +21,14 @@ _DEFAULT_STATUS_PORT = 8080
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 @dataclass
 class DeliveryStats:
     """In-memory delivery counters shared with the status endpoint."""
 
-    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     sent: int = 0
     failed: int = 0
     retrying: int = 0
@@ -79,22 +79,24 @@ def format_status(data: dict[str, Any]) -> str:
     last_sent = data.get("last_sent_at") or "never"
     last_err = data.get("last_error") or "none"
 
-    return "\n".join([
-        f"SMTP2API v{version} (uptime: {uptime})",
-        f"Gmail API: {gmail_line}",
-        (
-            f"Emails:    queued={emails.get('queued', 0)}  "
-            f"retrying={emails.get('retrying', 0)}  "
-            f"sent={emails.get('sent', 0)}  "
-            f"failed={emails.get('failed', 0)}"
-        ),
-        f"Last sent: {last_sent}",
-        f"Last err:  {last_err}",
-    ])
+    return "\n".join(
+        [
+            f"SMTP2API v{version} (uptime: {uptime})",
+            f"Gmail API: {gmail_line}",
+            (
+                f"Emails:    queued={emails.get('queued', 0)}  "
+                f"retrying={emails.get('retrying', 0)}  "
+                f"sent={emails.get('sent', 0)}  "
+                f"failed={emails.get('failed', 0)}"
+            ),
+            f"Last sent: {last_sent}",
+            f"Last err:  {last_err}",
+        ]
+    )
 
 
 def _build_payload(queue: asyncio.Queue[Any], gmail_status: dict[str, Any], stats: DeliveryStats) -> dict[str, Any]:
-    uptime = int((datetime.now(timezone.utc) - stats.started_at).total_seconds())
+    uptime = int((datetime.now(UTC) - stats.started_at).total_seconds())
     return {
         "version": __version__,
         "uptime_seconds": max(0, uptime),
@@ -126,7 +128,7 @@ async def start_status_server(
         try:
             try:
                 request_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 return
             if not request_line:
                 return
@@ -144,7 +146,7 @@ async def start_status_server(
                         asyncio.to_thread(cred_manager.check_status),
                         timeout=8.0,
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     gmail_status = {"ok": False, "status": "timeout", "error": "Gmail check timed out"}
                 payload = _build_payload(queue, gmail_status, stats)
                 body = (json.dumps(payload) + "\n").encode("utf-8")

@@ -183,15 +183,14 @@ class TestGmailCredentialStatus(unittest.TestCase):
 
 class TestStatusHttpAndCli(unittest.TestCase):
     def test_status_server_returns_200_and_cli_exits_0_when_healthy(self) -> None:
-        from app.status import DeliveryStats, main as status_cli, start_status_server
+        from app.status import DeliveryStats, start_status_server
+        from app.status import main as status_cli
 
         async def run() -> tuple[int, str, int, str]:
             queue: asyncio.Queue = asyncio.Queue()
             await queue.put("pending-item")
             stats = DeliveryStats(sent=3, failed=1, retrying=2)
-            cred_mgr = SimpleNamespace(
-                check_status=lambda: {"ok": True, "status": "ok", "expires_in": 2520}
-            )
+            cred_mgr = SimpleNamespace(check_status=lambda: {"ok": True, "status": "ok", "expires_in": 2520})
             server = await start_status_server(queue, cred_mgr, stats, host="127.0.0.1", port=0)
             port = server.sockets[0].getsockname()[1]
             url = f"http://127.0.0.1:{port}/status"
@@ -218,7 +217,8 @@ class TestStatusHttpAndCli(unittest.TestCase):
         self.assertEqual(payload["emails"], {"queued": 1, "retrying": 2, "sent": 3, "failed": 1})
 
     def test_status_server_returns_503_and_cli_still_prints_status_with_exit_1(self) -> None:
-        from app.status import DeliveryStats, main as status_cli, start_status_server
+        from app.status import DeliveryStats, start_status_server
+        from app.status import main as status_cli
 
         async def run() -> tuple[int, str]:
             queue: asyncio.Queue = asyncio.Queue()

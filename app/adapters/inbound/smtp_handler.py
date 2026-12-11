@@ -5,6 +5,7 @@ and hands them off to an internal asyncio.Queue for async processing.
 """
 
 import asyncio
+import collections.abc
 import email
 import email.policy
 import email.utils
@@ -14,10 +15,9 @@ import os
 import ssl
 import uuid
 from email.message import EmailMessage
-import collections.abc
 
 from aiosmtpd.controller import Controller
-from aiosmtpd.smtp import AuthResult, Envelope, LoginPassword, Session, SMTP
+from aiosmtpd.smtp import SMTP, AuthResult, Envelope, LoginPassword, Session
 
 from app.domain.models.email import Attachment, InboundEmail
 
@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # MIME → Domain mapping
 # ---------------------------------------------------------------------------
+
 
 def _parse_attachments(msg: EmailMessage) -> tuple[Attachment, ...]:
     """Extract attachment parts from a MIME message."""
@@ -61,16 +62,12 @@ def parse_to_domain(
     Raises ``ValueError`` when critical fields are missing or the MIME
     structure cannot be decoded.
     """
-    msg: EmailMessage = email.message_from_bytes(
-        raw, policy=email.policy.default
-    )  # type: ignore[assignment]
+    msg: EmailMessage = email.message_from_bytes(raw, policy=email.policy.default)  # type: ignore[assignment]
 
     sender: str = (msg.get("From", "") or "").strip() or (mail_from or "").strip()
     recipients: list[str] = []
     known_addrs: set[str] = set()
-    for name, addr in email.utils.getaddresses(
-        msg.get_all("To", []) + msg.get_all("Cc", [])
-    ):
+    for name, addr in email.utils.getaddresses(msg.get_all("To", []) + msg.get_all("Cc", [])):
         addr = addr.strip()
         if not addr:
             continue
@@ -134,6 +131,7 @@ def parse_to_domain(
 # ---------------------------------------------------------------------------
 # aiosmtpd handler
 # ---------------------------------------------------------------------------
+
 
 class SMTPInboundHandler:
     """aiosmtpd handler that parses MIME and enqueues domain messages.
@@ -207,6 +205,7 @@ class SMTPInboundHandler:
 # Optional simple authenticator
 # ---------------------------------------------------------------------------
 
+
 def _authenticator(
     server: SMTP,
     session: Session,
@@ -243,6 +242,7 @@ def _authenticator(
 # Controller factory
 # ---------------------------------------------------------------------------
 
+
 def create_smtp_controller(
     queue: asyncio.Queue[InboundEmail],
     loop: asyncio.AbstractEventLoop,
@@ -270,9 +270,7 @@ def create_smtp_controller(
     tls_cert = os.environ.get("SMTP_TLS_CERT_PATH", "").strip()
     tls_key = os.environ.get("SMTP_TLS_KEY_PATH", "").strip()
     if bool(tls_cert) != bool(tls_key):
-        raise ValueError(
-            "Both SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH must be set to enable STARTTLS"
-        )
+        raise ValueError("Both SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH must be set to enable STARTTLS")
     if tls_cert and tls_key:
         tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls_context.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
@@ -281,9 +279,7 @@ def create_smtp_controller(
     if require_auth:
         auth_require_tls = os.environ.get("SMTP_AUTH_REQUIRE_TLS", "false").lower() == "true"
         if auth_require_tls and "tls_context" not in kwargs:
-            raise ValueError(
-                "SMTP_AUTH_REQUIRE_TLS=true requires SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH"
-            )
+            raise ValueError("SMTP_AUTH_REQUIRE_TLS=true requires SMTP_TLS_CERT_PATH and SMTP_TLS_KEY_PATH")
         kwargs["authenticator"] = _authenticator
         kwargs["auth_require_tls"] = auth_require_tls
 

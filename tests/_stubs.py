@@ -9,6 +9,7 @@ def install_stubs() -> None:
     try:
         import aiosmtpd.smtp  # noqa: F401
     except ModuleNotFoundError:
+
         class _AuthResult:
             def __init__(self, *, success: bool = False, handled: bool = True):
                 self.success = success
@@ -30,6 +31,7 @@ def install_stubs() -> None:
     try:
         import googleapiclient.errors  # noqa: F401
     except ModuleNotFoundError:
+
         class HttpError(Exception):
             def __init__(self, resp, content, uri=None):
                 super().__init__(f"HttpError {getattr(resp, 'status', 0)}")

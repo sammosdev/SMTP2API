@@ -82,9 +82,9 @@ async def _delivery_worker(
                 )
                 if stats is not None:
                     stats.record_sent()
-            except (asyncio.TimeoutError, GmailSendError) as exc:
-                is_timeout = isinstance(exc, asyncio.TimeoutError)
-                if is_timeout or exc.retryable:
+            except (TimeoutError, GmailSendError) as exc:
+                is_timeout = isinstance(exc, TimeoutError)
+                if isinstance(exc, TimeoutError) or exc.retryable:
                     retries = _retry_counts.get(email_msg.message_id, 0) + 1
                     if retries > _MAX_DELIVERY_RETRIES:
                         logger.error(
@@ -95,7 +95,7 @@ async def _delivery_worker(
                         if stats is not None:
                             stats.record_failure(f"Max retries exceeded: {exc or 'timeout'}")
                     else:
-                        delay = min(2 ** retries, 60)
+                        delay = min(2**retries, 60)
                         reason = "Gmail API call timed out" if is_timeout else f"Retryable Gmail error: {exc}"
                         logger.warning(
                             "%s (attempt %d/%d); retrying in %ds",
@@ -110,9 +110,11 @@ async def _delivery_worker(
                         task = asyncio.create_task(_requeue_later(email_msg, delay))
                         _retry_tasks.add(task)
                         _sync_retrying()
+
                         def _on_retry_done(done: asyncio.Task[None]) -> None:
                             _retry_tasks.discard(done)
                             _sync_retrying()
+
                         task.add_done_callback(_on_retry_done)
                         requeued = True
                 else:
@@ -121,8 +123,7 @@ async def _delivery_worker(
                         stats.record_failure(str(exc))
             except Exception as exc:
                 logger.exception(
-                    "CRITICAL: delivery worker crashed for message %s — "
-                    "check credentials and token",
+                    "CRITICAL: delivery worker crashed for message %s — check credentials and token",
                     email_msg.message_id,
                 )
                 if stats is not None:
@@ -205,7 +206,7 @@ async def main(cred_manager: GmailCredentialManager) -> None:
     if not worker.done():
         try:
             await asyncio.wait_for(queue.join(), timeout=_SHUTDOWN_DRAIN_TIMEOUT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 "Shutdown drain timed out after %.1fs with %d message(s) remaining",
                 _SHUTDOWN_DRAIN_TIMEOUT,
