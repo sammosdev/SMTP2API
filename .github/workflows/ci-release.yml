@@ -10,31 +10,58 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  lint:
+    name: 1. Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+          cache: pip
 
-      - name: Install dependencies
+      - name: Install dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Type check with mypy
+        run: mypy app
+
+  test:
+    name: 2. Test
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install dev dependencies
         run: |
           python -m pip install --upgrade pip
           pip install ".[dev]"
 
       - name: Run unit tests
-        run: pytest -v
+        run: pytest -v -m "not integration"
 
-  release:
+      - name: Run integration tests
+        run: pytest -v -m integration
+
+  build:
+    name: 3. Build
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
       released: ${{ steps.semver.outputs.released }}
       version: ${{ steps.semver.outputs.version }}
@@ -48,42 +75,22 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Compute next SemVer
+      - name: Compute next SemVer (read-only)
         id: semver
-        run: python .github/scripts/next_version.py
-
-      - name: Create git tag and GitHub Release
-        if: steps.semver.outputs.released == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          TAG="v${{ steps.semver.outputs.version }}"
-          git tag -a "$TAG" -m "Release $TAG"
-          git push origin "$TAG"
-          gh release create "$TAG" --title "$TAG" --generate-notes
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            python .github/scripts/next_version.py
+          else
+            {
+              echo "released=false"
+              echo "version=0.0.0.dev0"
+              echo "major_minor="
+            } >> "$GITHUB_OUTPUT"
+          fi
 
-  docker:
-    needs: [test, release]
-    if: >-
-      always() &&
-      needs.test.result == 'success' &&
-      (github.event_name == 'pull_request' || (needs.release.result == 'success' && needs.release.outputs.released == 'true'))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    env:
-      VERSION: ${{ github.event_name == 'push' && needs.release.outputs.version || '0.0.0.dev0' }}
-      MAJOR_MINOR: ${{ github.event_name == 'push' && needs.release.outputs.major_minor || '' }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
 
-      - name: Build image for smoke test (linux/amd64)
+      - name: Build image (linux/amd64)
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -92,18 +99,88 @@ jobs:
           push: false
           tags: smtp2api:ci-test
           build-args: |
-            VERSION=${{ env.VERSION }}
+            VERSION=${{ steps.semver.outputs.version || '0.0.0.dev0' }}
             REVISION=${{ github.sha }}
             SOURCE=https://github.com/${{ github.repository }}
 
       - name: Smoke test Docker image
+        env:
+          BUILD_VERSION: ${{ steps.semver.outputs.version || '0.0.0.dev0' }}
         run: |
           test "$(docker run --rm --entrypoint id smtp2api:ci-test -u)" = "1000"
-          docker run --rm --entrypoint python smtp2api:ci-test -c "from app._version import __version__; assert __version__ == '${{ env.VERSION }}', f'got {__version__}'"
+          docker run --rm --entrypoint python smtp2api:ci-test -c "from app._version import __version__; assert __version__ == '${{ env.BUILD_VERSION }}', f'got {__version__}'"
           docker run --rm --entrypoint python smtp2api:ci-test -c "import asyncio, socket; from app.adapters.inbound.smtp_handler import create_smtp_controller; loop = asyncio.new_event_loop(); ctrl = create_smtp_controller(asyncio.Queue(), loop, hostname='127.0.0.1', port=8025); ctrl.start(); s = socket.create_connection(('localhost', 8025), timeout=5); s.close(); ctrl.stop(); loop.close(); print('SMTP smoke test OK')"
 
+      - name: Save image tarball
+        run: docker save -o /tmp/smtp2api-image.tar smtp2api:ci-test
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: smtp2api-image
+          path: /tmp/smtp2api-image.tar
+          retention-days: 1
+
+  scan:
+    name: 4. Scan Image
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Download image artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: smtp2api-image
+          path: /tmp
+
+      - name: Generate Trivy SARIF report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          input: /tmp/smtp2api-image.tar
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Upload Trivy SARIF to GitHub Security
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Fail on fixable CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          input: /tmp/smtp2api-image.tar
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  package:
+    name: 5. Package & Publish
+    needs: [build, scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      MAJOR_MINOR: ${{ needs.build.outputs.major_minor }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
       - name: Login to GitHub Container Registry
-        if: github.event_name == 'push' && needs.release.outputs.released == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -111,14 +188,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Docker Hub
-        if: github.event_name == 'push' && needs.release.outputs.released == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push multi-arch images
-        if: github.event_name == 'push' && needs.release.outputs.released == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -135,3 +210,14 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/smtp2api:${{ env.VERSION }}
             ${{ secrets.DOCKERHUB_USERNAME }}/smtp2api:${{ env.MAJOR_MINOR }}
             ${{ secrets.DOCKERHUB_USERNAME }}/smtp2api:latest
+
+      - name: Create git tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TAG="v${{ env.VERSION }}"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+          gh release create "$TAG" --title "$TAG" --generate-notes
