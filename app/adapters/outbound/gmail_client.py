@@ -39,23 +39,26 @@ _DEFAULT_TOKEN_PATH = "/app/secrets/token.json"
 _DEFAULT_CREDENTIALS_PATH = "/app/secrets/credentials.json"
 _TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 
-_MANAGED_HEADERS: frozenset[str] = frozenset({
-    "from",
-    "to",
-    "cc",
-    "bcc",
-    "subject",
-    "message-id",
-    "content-type",
-    "content-transfer-encoding",
-    "content-disposition",
-    "mime-version",
-})
+_MANAGED_HEADERS: frozenset[str] = frozenset(
+    {
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "message-id",
+        "content-type",
+        "content-transfer-encoding",
+        "content-disposition",
+        "mime-version",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
 # OAuth credential management
 # ---------------------------------------------------------------------------
+
 
 class GmailCredentialManager:
     """Manages OAuth2 credentials with automatic refresh.
@@ -70,12 +73,9 @@ class GmailCredentialManager:
         token_path: str | None = None,
         credentials_path: str | None = None,
     ) -> None:
-        self._token_path = Path(
-            token_path or os.environ.get("GMAIL_TOKEN_PATH", _DEFAULT_TOKEN_PATH)
-        )
+        self._token_path = Path(token_path or os.environ.get("GMAIL_TOKEN_PATH", _DEFAULT_TOKEN_PATH))
         self._credentials_path = Path(
-            credentials_path
-            or os.environ.get("GMAIL_CREDENTIALS_PATH", _DEFAULT_CREDENTIALS_PATH)
+            credentials_path or os.environ.get("GMAIL_CREDENTIALS_PATH", _DEFAULT_CREDENTIALS_PATH)
         )
         self._creds: Credentials | None = None
         self._lock = threading.Lock()
@@ -87,9 +87,7 @@ class GmailCredentialManager:
 
         # Attempt to load persisted token
         if self._token_path.exists():
-            self._creds = Credentials.from_authorized_user_file(
-                str(self._token_path), _SCOPES
-            )
+            self._creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
 
         # Refresh expired token
         if self._creds and self._creds.expired and self._creds.refresh_token:
@@ -109,9 +107,7 @@ class GmailCredentialManager:
                     f"Gmail credentials file not found: {self._credentials_path}. "
                     "Set GMAIL_CREDENTIALS_PATH or place credentials.json in /app/secrets/."
                 )
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(self._credentials_path), _SCOPES
-            )
+            flow = InstalledAppFlow.from_client_secrets_file(str(self._credentials_path), _SCOPES)
             # http://localhost is always permitted for Desktop-type OAuth clients
             # and must be set before calling authorization_url() so Google
             # includes it in the redirect and does not return 400 invalid_request.
@@ -204,7 +200,7 @@ class GmailCredentialManager:
 
         try:
             expires_in = int(info.get("expires_in", 0))
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             expires_in = 0
         return {"ok": True, "status": "ok", "expires_in": expires_in}
 
@@ -212,6 +208,7 @@ class GmailCredentialManager:
 # ---------------------------------------------------------------------------
 # Custom exception
 # ---------------------------------------------------------------------------
+
 
 class GmailSendError(Exception):
     """Raised when sending via the Gmail API fails.
@@ -239,6 +236,7 @@ class GmailSendError(Exception):
 # ---------------------------------------------------------------------------
 # Gmail API client
 # ---------------------------------------------------------------------------
+
 
 class GmailClient:
     """Sends emails through the Gmail API.
@@ -313,9 +311,7 @@ class GmailClient:
                 part = MIMEApplication(att.content)
                 del part["Content-Type"]  # remove default octet-stream before setting correct type
                 part["Content-Type"] = att.content_type
-                part.add_header(
-                    "Content-Disposition", "attachment", filename=att.filename
-                )
+                part.add_header("Content-Disposition", "attachment", filename=att.filename)
                 mime.attach(part)
         elif email_msg.body_html:
             mime = MIMEText(email_msg.body_html, "html", "utf-8")  # type: ignore[assignment]
@@ -345,12 +341,7 @@ class GmailClient:
 
         try:
             service = self._get_service()
-            result: dict[str, Any] = (
-                service.users()
-                .messages()
-                .send(userId=self._user_id, body=body)
-                .execute()
-            )
+            result: dict[str, Any] = service.users().messages().send(userId=self._user_id, body=body).execute()
             logger.info(
                 "Gmail API accepted message id=%s for %s",
                 result.get("id"),

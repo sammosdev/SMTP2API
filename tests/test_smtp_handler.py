@@ -27,13 +27,7 @@ class _ImmediateLoop:
 
 class TestParseToDomainAndHandleData(unittest.TestCase):
     def test_handle_data_preserves_bcc_from_envelope_rcpt_tos(self) -> None:
-        raw = (
-            b"From: sender@example.com\r\n"
-            b"To: alice@example.com\r\n"
-            b"Subject: Hello\r\n"
-            b"\r\n"
-            b"Body text\r\n"
-        )
+        raw = b"From: sender@example.com\r\nTo: alice@example.com\r\nSubject: Hello\r\n\r\nBody text\r\n"
         queue: asyncio.Queue = asyncio.Queue()
         handler = SMTPInboundHandler(queue, _ImmediateLoop())  # type: ignore[arg-type]
         envelope = SimpleNamespace(
@@ -50,13 +44,7 @@ class TestParseToDomainAndHandleData(unittest.TestCase):
         self.assertEqual(msg.bcc, ("secret@example.com",))
 
     def test_case_insensitive_dedup_between_to_header_and_envelope(self) -> None:
-        raw = (
-            b"From: sender@example.com\r\n"
-            b"To: Bob <Bob@Example.com>\r\n"
-            b"Subject: Case check\r\n"
-            b"\r\n"
-            b"Hi\r\n"
-        )
+        raw = b"From: sender@example.com\r\nTo: Bob <Bob@Example.com>\r\nSubject: Case check\r\n\r\nHi\r\n"
         msg = parse_to_domain(
             raw,
             mail_from="sender@example.com",
@@ -84,13 +72,7 @@ class TestParseToDomainAndHandleData(unittest.TestCase):
         self.assertEqual(msg.bcc, ())
 
     def test_pure_bcc_header_message_succeeds_without_to_header(self) -> None:
-        raw = (
-            b"From: sender@example.com\r\n"
-            b"Bcc: secret@example.com\r\n"
-            b"Subject: Pure Bcc\r\n"
-            b"\r\n"
-            b"Secret note\r\n"
-        )
+        raw = b"From: sender@example.com\r\nBcc: secret@example.com\r\nSubject: Pure Bcc\r\n\r\nSecret note\r\n"
         msg = parse_to_domain(
             raw,
             mail_from="sender@example.com",
@@ -102,13 +84,7 @@ class TestParseToDomainAndHandleData(unittest.TestCase):
         self.assertNotIn("bcc", {k.lower() for k in msg.headers})
 
     def test_display_name_with_comma_parsed_as_single_recipient(self) -> None:
-        raw = (
-            b'From: sender@example.com\r\n'
-            b'To: "Doe, Jane" <jane@example.com>\r\n'
-            b'Subject: Comma\r\n'
-            b'\r\n'
-            b'Hi\r\n'
-        )
+        raw = b'From: sender@example.com\r\nTo: "Doe, Jane" <jane@example.com>\r\nSubject: Comma\r\n\r\nHi\r\n'
         msg = parse_to_domain(raw)
         self.assertEqual(len(msg.recipients), 1)
         self.assertIn("jane@example.com", msg.recipients[0])
