@@ -309,6 +309,37 @@ class TestStatusHttpAndCli(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("unreachable", err.getvalue().lower())
 
+    def test_status_server_drains_request_headers_before_closing(self) -> None:
+        from app.status import DeliveryStats, start_status_server
+
+        async def run() -> bytes:
+            server = await start_status_server(
+                asyncio.Queue(),
+                SimpleNamespace(check_status=lambda: {"ok": True, "status": "ok", "expires_in": 100}),
+                DeliveryStats(),
+                host="127.0.0.1",
+                port=0,
+            )
+            port = server.sockets[0].getsockname()[1]
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(b"GET /status HTTP/1.1\r\n")
+                await writer.drain()
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(reader.read(1), timeout=0.05)
+                writer.write(b"Host: localhost\r\nX-Test: 1\r\n\r\n")
+                await writer.drain()
+                resp = await reader.read()
+                writer.close()
+                await writer.wait_closed()
+                return resp
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        resp = asyncio.run(run())
+        self.assertTrue(resp.startswith(b"HTTP/1.1 200 OK"))
+
 
 class TestDeliveryWorkerStats(unittest.TestCase):
     def test_worker_tracks_sent_failed_and_last_timestamps(self) -> None:

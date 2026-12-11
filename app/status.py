@@ -128,10 +128,18 @@ async def start_status_server(
         try:
             try:
                 request_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
-            except TimeoutError:
+            except TimeoutError, ValueError, OSError:
                 return
             if not request_line:
                 return
+
+            for _ in range(64):
+                try:
+                    header_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                except TimeoutError, ValueError, OSError:
+                    return
+                if not header_line or header_line in (b"\r\n", b"\n"):
+                    break
 
             parts = request_line.decode("ascii", errors="replace").split()
             method = parts[0] if len(parts) >= 1 else ""
