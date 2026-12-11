@@ -6,6 +6,8 @@ import io
 import json
 import socket
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -179,6 +181,25 @@ class TestGmailCredentialStatus(unittest.TestCase):
 
         self.assertFalse(res["ok"])
         self.assertEqual(res["status"], "unreachable")
+
+    def test_get_credentials_waits_for_lock(self) -> None:
+        mgr = GmailCredentialManager(token_path="/tmp/t.json", credentials_path="/tmp/c.json")
+        fake_creds = SimpleNamespace(valid=True, expired=False, token="tok", refresh_token="rt")
+        mgr._creds = fake_creds  # type: ignore[assignment]
+        results: list = []
+
+        def _worker() -> None:
+            results.append(mgr.get_credentials())
+
+        with mgr._lock:
+            thread = threading.Thread(target=_worker)
+            thread.start()
+            time.sleep(0.05)
+            self.assertTrue(thread.is_alive())
+
+        thread.join(timeout=2.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, [fake_creds])
 
 
 class TestStatusHttpAndCli(unittest.TestCase):

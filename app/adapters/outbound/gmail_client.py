@@ -82,26 +82,30 @@ class GmailCredentialManager:
 
     def get_credentials(self) -> Credentials:
         """Return valid OAuth2 credentials, refreshing or re-authorizing as needed."""
-        if self._creds and self._creds.valid:
-            return self._creds
+        with self._lock:
+            creds = self._creds
+            if creds and creds.valid:
+                return creds
 
-        # Attempt to load persisted token
-        if self._token_path.exists():
-            self._creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
+            # Attempt to load persisted token
+            if self._token_path.exists():
+                creds = Credentials.from_authorized_user_file(str(self._token_path), _SCOPES)
+                self._creds = creds
 
-        # Refresh expired token
-        if self._creds and self._creds.expired and self._creds.refresh_token:
-            try:
-                self._creds.refresh(Request())
-                self._persist_token()
-                logger.info("OAuth token refreshed successfully")
-                return self._creds
-            except RefreshError as exc:
-                logger.error("Token refresh failed: %s", exc)
-                self._creds = None
+            # Refresh expired token
+            if creds and creds.expired and creds.refresh_token:
+                try:
+                    creds.refresh(Request())
+                    self._persist_token()
+                    logger.info("OAuth token refreshed successfully")
+                    return creds
+                except RefreshError as exc:
+                    logger.error("Token refresh failed: %s", exc)
+                    self._creds = None
+                    creds = None
 
-        # If still no valid creds, run the headless authorization flow
-        if not self._creds or not self._creds.valid:
+        # If still no valid creds, run the headless authorization flow outside the lock
+        if not creds or not creds.valid:
             if not self._credentials_path.exists():
                 raise FileNotFoundError(
                     f"Gmail credentials file not found: {self._credentials_path}. "
@@ -132,11 +136,13 @@ class GmailCredentialManager:
             )
             code = input("Paste the authorization code here: ").strip()
             flow.fetch_token(code=code)
-            self._creds = flow.credentials
-            self._persist_token()
+            with self._lock:
+                creds = flow.credentials
+                self._creds = creds
+                self._persist_token()
             logger.info("New OAuth token obtained and persisted")
 
-        return self._creds  # type: ignore[return-value]
+        return creds  # type: ignore[return-value]
 
     def _persist_token(self) -> None:
         """Write current credentials to disk so they survive restarts."""
