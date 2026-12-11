@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 
 _TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -91,17 +92,40 @@ def _read_commits(since_tag: str | None) -> list[tuple[str, str]]:
     return commits
 
 
-def main() -> int:
+def format_outputs(
+    current: tuple[int, int, int],
+    next_ver: str | None,
+    *,
+    allow_release: bool = True,
+) -> list[str]:
+    """Format GitHub Actions outputs including ``build_version`` for non-release builds."""
+    current_ver = f"{current[0]}.{current[1]}.{current[2]}"
+    build_ver = next_ver or current_ver
+    if allow_release and next_ver:
+        major_minor = ".".join(next_ver.split(".")[:2])
+        return [
+            "released=true",
+            f"version={next_ver}",
+            f"major_minor={major_minor}",
+            f"build_version={build_ver}",
+        ]
+    return [
+        "released=false",
+        "version=",
+        "major_minor=",
+        f"build_version={build_ver}",
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    allow_release = "--no-release" not in args
+
     raw_tags = subprocess.check_output(["git", "tag", "--list"], text=True).splitlines()
     last_tag, current = latest_version_tag(raw_tags)
     commits = _read_commits(last_tag)
     next_ver = compute_next_version(current, commits)
-
-    if next_ver:
-        major_minor = ".".join(next_ver.split(".")[:2])
-        lines = ["released=true", f"version={next_ver}", f"major_minor={major_minor}"]
-    else:
-        lines = ["released=false", "version=", "major_minor="]
+    lines = format_outputs(current, next_ver, allow_release=allow_release)
 
     for line in lines:
         print(line)

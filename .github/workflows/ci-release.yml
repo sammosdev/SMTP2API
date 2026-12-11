@@ -127,11 +127,7 @@ jobs:
           if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
             python .github/scripts/next_version.py
           else
-            {
-              echo "released=false"
-              echo "version=0.0.0.dev0"
-              echo "major_minor="
-            } >> "$GITHUB_OUTPUT"
+            python .github/scripts/next_version.py --no-release
           fi
 
       - uses: docker/setup-buildx-action@v4
@@ -146,14 +142,14 @@ jobs:
           push: false
           tags: smtp2api:ci-test
           build-args: |
-            VERSION=${{ steps.semver.outputs.version || '0.0.0.dev0' }}
+            VERSION=${{ steps.semver.outputs.build_version }}
             REVISION=${{ github.sha }}
             SOURCE=https://github.com/${{ github.repository }}
 
       - name: Smoke test Docker image
         id: smoke_test
         env:
-          BUILD_VERSION: ${{ steps.semver.outputs.version || '0.0.0.dev0' }}
+          BUILD_VERSION: ${{ steps.semver.outputs.build_version }}
         run: |
           test "$(docker run --rm --entrypoint id smtp2api:ci-test -u)" = "1000"
           docker run --rm --entrypoint python smtp2api:ci-test -c "from app._version import __version__; assert __version__ == '${{ env.BUILD_VERSION }}', f'got {__version__}'"
@@ -174,7 +170,7 @@ jobs:
       - name: Write job summary
         if: always()
         env:
-          BUILD_VERSION: ${{ steps.semver.outputs.version || '0.0.0.dev0' }}
+          BUILD_VERSION: ${{ steps.semver.outputs.build_version }}
         run: |
           SIZE_BYTES=$(docker image inspect smtp2api:ci-test --format '{{.Size}}' 2>/dev/null || echo "")
           if [ -n "$SIZE_BYTES" ]; then
